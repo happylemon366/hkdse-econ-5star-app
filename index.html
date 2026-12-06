@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <title>HKDSE ECON 5** 全範圍 MC 刷題與智能四宮格錯題簿</title>
+  <meta name="description" content="HKDSE 經濟科 5** 級別全範圍 MC 刷題系統，融合考評局樣本卷、歷屆會考 CEE 及歷屆 DSE PP 題源，內置 20 題成冊四宮格錯題簿與 5-Set 100 題全課題覆蓋能力診斷。" />
+  <meta name="theme-color" content="#0f172a" />
+
+  <!-- Apple Web App / iOS & iPadOS PWA Meta -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ECON 5**" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="512x512" href="./icon-512.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- Particle Confetti Container (Screen Top) -->
+  <div id="confetti-layer" class="confetti-layer" aria-hidden="true"></div>
+  <!-- Flying Mistake Card Animation Container -->
+  <div id="fly-layer" class="fly-layer" aria-hidden="true"></div>
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Top Navigation Bar -->
+  <header class="app-header no-print">
+    <div class="header-inner">
+      <div class="brand" id="brand-home" role="button" tabindex="0">
+        <div class="brand-badge">5**</div>
+        <div class="brand-text">
+          <h1>HKDSE ECON 5**</h1>
+          <span class="brand-sub">全範圍 MC 刷題與智能四宮格錯題簿</span>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="主導覽">
+        <button class="nav-btn active" data-view="quiz" id="nav-quiz">
+          <span class="nav-icon">📝</span>
+          <span class="nav-label">刷題訓練</span>
+        </button>
+        <button class="nav-btn" data-view="notebooks" id="nav-notebooks">
+          <span class="nav-icon">📒</span>
+          <span class="nav-label">我的錯題簿</span>
+          <span class="nav-badge" id="nav-mistake-count">0</span>
+        </button>
+        <button class="nav-btn" data-view="reports" id="nav-reports">
+          <span class="nav-icon">📊</span>
+          <span class="nav-label">5-Set 診斷</span>
+          <span class="nav-badge accent" id="nav-report-count" hidden>0</span>
+        </button>
+        <button class="nav-btn" data-view="settings" id="nav-settings">
+          <span class="nav-icon">☁️</span>
+          <span class="nav-label">同步與設定</span>
+        </button>
+        <button class="nav-btn engine-nav-btn" id="btn-open-engine-modal" type="button" title="切換離線無限引擎／AI 雲端出題引擎">
+          <span class="nav-icon">⚙️</span>
+          <span class="nav-label">出題引擎</span>
+          <span class="engine-dot" id="nav-engine-dot">∞</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Persistent 5-Set Cycle Status Ribbon -->
+  <section class="cycle-ribbon no-print" id="cycle-ribbon" aria-label="5-Set 大循環進度">
+    <div class="cycle-ribbon-inner">
+      <div class="cycle-info">
+        <span class="cycle-pill" id="cycle-badge">第 1 輪大循環</span>
+        <span class="cycle-text" id="cycle-status-text">大循環進度：第 1 / 5 Set（已覆蓋 0/12 單元）</span>
+      </div>
+      <div class="cycle-dots" id="cycle-dots" aria-label="5個 Set 進度點">
+        <!-- Rendered by JS -->
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Content Container -->
+  <main class="app-main">
+    <!-- ==================== VIEW 1: QUIZ ==================== -->
+    <section id="view-quiz" class="view-section active">
+      <!-- Quiz Header Progress Bar -->
+      <div class="quiz-topbar no-print" id="quiz-topbar">
+        <div class="quiz-meta-left">
+          <span class="set-tag" id="quiz-set-tag">Set #1 · 全範圍綜合卷</span>
+          <span class="quiz-progress-label" id="quiz-progress-label">第 1 / 20 題</span>
+        </div>
+        <div class="quiz-meta-right">
+          <span class="live-score" id="quiz-live-score">正確：0 ｜ 錯題：0</span>
+          <button class="btn-ghost btn-sm" id="btn-exit-drill" hidden>返回大循環</button>
+        </div>
+      </div>
+
+      <div class="progress-track no-print" id="quiz-progress-track">
+        <div class="progress-fill" id="quiz-progress-fill" style="width: 5%"></div>
+      </div>
+
+      <!-- Question Stage -->
+      <div id="quiz-stage" class="quiz-stage no-print">
+        <!-- Rendered dynamically by app.js -->
+      </div>
+
+      <!-- Set Completion Summary Card -->
+      <div id="set-summary-stage" class="set-summary-stage no-print" hidden>
+        <!-- Rendered dynamically when 20/20 completed -->
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: MISTAKE NOTEBOOKS ==================== -->
+    <section id="view-notebooks" class="view-section">
+      <!-- Bookshelf Mode -->
+      <div id="notebooks-shelf-view" class="no-print">
+        <div class="section-header">
+          <div>
+            <h2>📚 我的 Set 錯題簿書架</h2>
+            <p class="section-desc">每完成 20 題自動封裝為獨立四宮格錯題簿；20 題全對則獲頒滿分勳章。</p>
+          </div>
+          <div class="shelf-stats" id="shelf-stats">
+            <!-- Rendered by JS -->
+          </div>
+        </div>
+        <div id="notebooks-grid" class="notebooks-grid">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+
+      <!-- Single Notebook Detail Mode (2x2 Four-Quadrant Viewer + Printable) -->
+      <div id="notebook-detail-view" hidden>
+        <div class="detail-toolbar no-print">
+          <div class="detail-toolbar-left">
+            <button class="btn-secondary" id="btn-back-shelf">← 返回書架</button>
+            <div class="detail-title-group">
+              <h2 id="detail-notebook-title">Set #1 錯題簿</h2>
+              <span id="detail-notebook-meta" class="detail-meta"></span>
+            </div>
+          </div>
+          <div class="detail-toolbar-right">
+            <div class="filter-pills" id="mistake-filter-pills">
+              <button class="filter-pill active" data-filter="all">全部</button>
+              <button class="filter-pill" data-filter="unmastered">未懂</button>
+              <button class="filter-pill" data-filter="partial">半懂</button>
+              <button class="filter-pill" data-filter="mastered">已掌握</button>
+            </div>
+            <button class="btn-primary" id="btn-export-pdf">🖨️ 匯出 Goodnotes PDF (A4 橫向)</button>
+          </div>
+        </div>
+
+        <div id="four-quadrant-list" class="four-quadrant-list">
+          <!-- Each mistake renders as a .mistake-sheet (2x2 four-quadrant layout) -->
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: 5-SET DIAGNOSTIC REPORTS ==================== -->
+    <section id="view-reports" class="view-section no-print">
+      <div class="section-header">
+        <div>
+          <h2>📊 5-Set（100 題）全盤能力診斷報告</h2>
+          <p class="section-desc">每完成一個 5-Set 大循環（100 題無重複覆蓋全部 12 單元），自動生成三層能力診斷與弱項加練方案。</p>
+        </div>
+      </div>
+
+      <!-- Current Cycle Live Coverage Card -->
+      <div id="current-cycle-overview" class="cycle-overview-card">
+        <!-- Rendered by JS -->
+      </div>
+
+      <!-- Archived Diagnostic Reports -->
+      <div id="reports-container" class="reports-container">
+        <!-- Rendered by JS -->
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: SETTINGS & SYNC ==================== -->
+    <section id="view-settings" class="view-section no-print">
+      <div class="section-header">
+        <div>
+          <h2>⚙️ 跨裝置同步與題庫總覽</h2>
+          <p class="section-desc">支援 iPad / iPhone / 電腦之間以 JSON 檔案無縫同步刷題進度、錯題簿筆記與診斷報告。</p>
+        </div>
+      </div>
+
+      <div class="settings-grid">
+        <div class="settings-card">
+          <h3>☁️ JSON 跨裝置備份與還原</h3>
+          <p>匯出所有作答紀錄、5-Set 大循環進度、錯題簿個人筆記與複習標記為 JSON 檔案，於另一裝置匯入即可無縫接續。</p>
+          <div class="settings-actions">
+            <button class="btn-primary" id="btn-export-json">⬇️ 匯出進度備份 (.json)</button>
+            <label class="btn-secondary file-label">
+              ⬆️ 匯入備份檔案 (.json)
+              <input type="file" id="input-import-json" accept="application/json,.json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h3>📱 iPad / iPhone 全螢幕離線安裝 (PWA)</h3>
+          <p>本系統已內建 Service Worker 離線快取。在 Safari 點擊底部／頂部「分享」圖示 → 選擇「加入主畫面」，即可如原生 App 全螢幕離線刷題。</p>
+          <div class="pwa-status" id="pwa-status-badge">檢查離線快取狀態中...</div>
+        </div>
+
+        <div class="settings-card settings-card-wide">
+          <h3>📘 5** 題庫覆蓋統計（三大題源 × 12 必修單元）</h3>
+          <div id="bank-stats-table" class="bank-stats-table">
+            <!-- Rendered by JS -->
+          </div>
+        </div>
+
+        <div class="settings-card danger-zone settings-card-wide">
+          <h3>⚠️ 重置本地學習紀錄</h3>
+          <p>清除所有 Set 進度、錯題簿及診斷報告，重新從第 1 輪 Set #1 開始（建議重置前先匯出 JSON 備份）。</p>
+          <button class="btn-danger" id="btn-reset-all">清除全部紀錄並重新開始</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 5-Set Diagnostic Report Modal (Auto-triggered on Set 5, 10, 15...) -->
+  <div id="diagnostic-modal" class="modal-backdrop no-print" hidden role="dialog" aria-modal="true" aria-labelledby="modal-report-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">🎉 100 題全課題大循環達成</span>
+          <h2 id="modal-report-title">第 1 輪 5-Set（100 題）學習診斷報告</h2>
+        </div>
+        <button class="modal-close" id="btn-close-modal" aria-label="關閉報告">✕</button>
+      </div>
+      <div id="modal-report-body" class="modal-body">
+        <!-- Rendered by JS -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Dual-Engine Infinite Question Bank Settings Modal -->
+  <div id="engine-modal" class="modal-backdrop no-print" hidden role="dialog" aria-modal="true" aria-labelledby="engine-modal-title">
+    <div class="modal-panel engine-modal-panel">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">∞ 雙引擎無限題庫系統</span>
+          <h2 id="engine-modal-title">⚙️ 出題引擎設定</h2>
+        </div>
+        <button class="modal-close" id="btn-close-engine-modal" aria-label="關閉設定視窗">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="engine-intro">選擇你的出題引擎模式。兩種引擎均 100% 兼容 5-Set（100 題）全課題配額算法、20 題獨立四宮格錯題簿、第 5 Set 三層能力診斷報告與 Goodnotes A4 PDF 匯出。</p>
+
+        <div class="engine-options" id="engine-mode-options">
+          <!-- Mode 1: Offline Hybrid Infinite -->
+          <label class="engine-option-card" id="engine-card-offline">
+            <div class="engine-opt-head">
+              <input type="radio" name="engine-mode" value="offline_hybrid" id="radio-engine-offline" checked />
+              <div>
+                <div class="engine-opt-title">【預設】離線無限混合引擎（108 題精選庫 ＋ 動態參數無限題庫）</div>
+                <span class="engine-tag engine-tag-green">完全離線 · 零 API Key · 永不重複</span>
+              </div>
+            </div>
+            <p class="engine-opt-desc">
+              自動混合 108 題考評局／會考／DSE 精選靜態題庫與 24 組 5** 運算邏輯動態出題模型（隨機代入數值、物品、國家及情境），每次開新 Set 皆有新鮮題目，無須上網亦永遠刷不完。
+            </p>
+          </label>
+
+          <!-- Mode 2: AI Cloud Infinite -->
+          <label class="engine-option-card" id="engine-card-ai">
+            <div class="engine-opt-head">
+              <input type="radio" name="engine-mode" value="ai_gemini" id="radio-engine-ai" />
+              <div>
+                <div class="engine-opt-title">【進階】AI 雲端無限原創引擎（Google Gemini API）</div>
+                <span class="engine-tag engine-tag-purple">即時原創情境題 · 離線自動無縫降級</span>
+              </div>
+            </div>
+            <p class="engine-opt-desc">
+              填入你自己的免費 Google Gemini API Key（僅儲存於本機 <code>localStorage</code>，不經第三方伺服器）。每次開新 Set（20 題）時按 5-Set 大循環單元配額即時生成全新 DSE 5** 情境分析題；如遇離線或 API 額度上限，系統自動無縫降級回本地離線無限引擎，確保刷題永不中斷。
+            </p>
+
+            <div class="ai-config-box" id="ai-config-box">
+              <div class="ai-field">
+                <label for="input-gemini-key">Google Gemini API Key</label>
+                <div class="api-key-row">
+                  <input type="password" id="input-gemini-key" placeholder="貼上你的 Gemini API Key（例如 AIzaSy...）" autocomplete="off" />
+                  <button type="button" class="btn-ghost btn-sm" id="btn-toggle-key-vis">顯示</button>
+                </div>
+              </div>
+              <div class="ai-field">
+                <label for="select-gemini-model">Gemini 模型</label>
+                <select id="select-gemini-model">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（推薦：高速高質 5** 解析）</option>
+                  <option value="gemini-2.0-flash">gemini-2.0-flash（穩定備援）</option>
+                </select>
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <div class="engine-status-line" id="engine-modal-status"></div>
+
+        <div class="engine-modal-actions">
+          <button type="button" class="btn-secondary" id="btn-save-engine">💾 儲存引擎設定</button>
+          <button type="button" class="btn-primary" id="btn-save-and-new-set">✨ 儲存並立即以新引擎生成下一個 Set</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./questions.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
