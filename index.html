@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
   <title>HKDSE ECON 5** 全範圍 MC 刷題與智能四宮格錯題簿</title>
-  <meta name="description" content="HKDSE 經濟科 5** 級別全範圍 MC 刷題系統，融合考評局樣本卷、歷屆會考 CEE 及歷屆 DSE PP 題源，內置 20 題成冊四宮格錯題簿與 5-Set 100 題全課題覆蓋能力診斷。" />
+  <meta name="description" content="HKDSE 經濟科 5** 級別全範圍 MC 刷題系統，融合 Billy Econ 歷屆純中文高清圖表題庫、雙引擎無限題庫、實戰 80 秒計時、遺忘曲線 SRS、影題即析、口訣小筆記與四宮格錯題簿。" />
   <meta name="theme-color" content="#0f172a" />
 
   <!-- Apple Web App / iOS & iPadOS PWA Meta -->
@@ -27,6 +27,32 @@
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
+  <!-- Floating 5** Cheat Sheet Trigger Button -->
+  <button type="button" class="floating-cheatsheet-btn no-print" id="btn-open-cheatsheet" title="打開 5** 核心公式、圖表與術語錦囊">
+    <span>💡</span>
+    <span>5** 錦囊</span>
+  </button>
+
+  <!-- Right Slide-out 5** Cheat Sheet Drawer -->
+  <div id="cheatsheet-backdrop" class="drawer-backdrop no-print" hidden></div>
+  <aside id="cheatsheet-drawer" class="cheatsheet-drawer no-print" aria-label="5** 核心公式與圖表速查錦囊" hidden>
+    <div class="drawer-header">
+      <div>
+        <span class="drawer-kicker">HKDSE ECONOMICS 5**</span>
+        <h3>💡 核心公式・圖表・字眼陷阱錦囊</h3>
+      </div>
+      <button type="button" class="modal-close" id="btn-close-cheatsheet" aria-label="關閉錦囊">✕</button>
+    </div>
+    <div class="drawer-tabs" id="cheatsheet-tabs">
+      <button type="button" class="drawer-tab active" data-cs-tab="micro">📘 微觀速查</button>
+      <button type="button" class="drawer-tab" data-cs-tab="macro">🌍 宏觀速查</button>
+      <button type="button" class="drawer-tab" data-cs-tab="mnemonics">🧠 口訣寶庫</button>
+    </div>
+    <div class="drawer-body" id="cheatsheet-body">
+      <!-- Rendered dynamically by app.js -->
+    </div>
+  </aside>
+
   <!-- Top Navigation Bar -->
   <header class="app-header no-print">
     <div class="header-inner">
@@ -34,7 +60,7 @@
         <div class="brand-badge">5**</div>
         <div class="brand-text">
           <h1>HKDSE ECON 5**</h1>
-          <span class="brand-sub">全範圍 MC 刷題與智能四宮格錯題簿</span>
+          <span class="brand-sub">Billy 題庫・雙引擎無限 MC・智能錯題與實戰系統</span>
         </div>
       </div>
 
@@ -45,8 +71,17 @@
         </button>
         <button class="nav-btn" data-view="notebooks" id="nav-notebooks">
           <span class="nav-icon">📒</span>
-          <span class="nav-label">我的錯題簿</span>
+          <span class="nav-label">錯題簿</span>
           <span class="nav-badge" id="nav-mistake-count">0</span>
+        </button>
+        <button class="nav-btn" data-view="snap" id="nav-snap">
+          <span class="nav-icon">📸</span>
+          <span class="nav-label">影題即析</span>
+        </button>
+        <button class="nav-btn" data-view="mnemonics" id="nav-mnemonics">
+          <span class="nav-icon">🧠</span>
+          <span class="nav-label">口訣小筆記</span>
+          <span class="nav-badge emerald" id="nav-mnemonic-count" hidden>0</span>
         </button>
         <button class="nav-btn" data-view="reports" id="nav-reports">
           <span class="nav-icon">📊</span>
@@ -55,7 +90,7 @@
         </button>
         <button class="nav-btn" data-view="settings" id="nav-settings">
           <span class="nav-icon">☁️</span>
-          <span class="nav-label">同步與設定</span>
+          <span class="nav-label">同步設定</span>
         </button>
         <button class="nav-btn engine-nav-btn" id="btn-open-engine-modal" type="button" title="切換離線無限引擎／AI 雲端出題引擎">
           <span class="nav-icon">⚙️</span>
@@ -66,15 +101,20 @@
     </div>
   </header>
 
-  <!-- Persistent 5-Set Cycle Status Ribbon -->
-  <section class="cycle-ribbon no-print" id="cycle-ribbon" aria-label="5-Set 大循環進度">
+  <!-- Persistent 5-Set Cycle & SRS Due Capsule Ribbon -->
+  <section class="cycle-ribbon no-print" id="cycle-ribbon" aria-label="5-Set 大循環與 SRS 到期重溫進度">
     <div class="cycle-ribbon-inner">
       <div class="cycle-info">
         <span class="cycle-pill" id="cycle-badge">第 1 輪大循環</span>
         <span class="cycle-text" id="cycle-status-text">大循環進度：第 1 / 5 Set（已覆蓋 0/12 單元）</span>
       </div>
-      <div class="cycle-dots" id="cycle-dots" aria-label="5個 Set 進度點">
-        <!-- Rendered by JS -->
+      <div class="ribbon-right-group">
+        <button type="button" class="srs-capsule-btn" id="btn-srs-capsule">
+          📅 今日到期必清錯題（待重溫 <strong id="srs-due-count">0</strong> 題）
+        </button>
+        <div class="cycle-dots" id="cycle-dots" aria-label="5個 Set 進度點">
+          <!-- Rendered by JS -->
+        </div>
       </div>
     </div>
   </section>
@@ -83,6 +123,19 @@
   <main class="app-main">
     <!-- ==================== VIEW 1: QUIZ ==================== -->
     <section id="view-quiz" class="view-section active">
+      <!-- Special Combat Toolbar: 50 High-Trap Sprint + 80s Pace Timer Toggle -->
+      <div class="combat-toolbar no-print">
+        <button type="button" class="btn-sprint-fire" id="btn-start-50-traps">
+          🔥 考前必刷：全港得分率最低 50 大高頻陷阱題
+        </button>
+
+        <label class="timer-switch-card" for="toggle-timed-mode">
+          <input type="checkbox" id="toggle-timed-mode" />
+          <span class="timer-switch-slider"></span>
+          <span class="timer-switch-text">⏱️ DSE 實戰限時模式（平均 80 秒/題）</span>
+        </label>
+      </div>
+
       <!-- Collapsible Micro/Macro Topic Filter Card -->
       <div class="topic-filter-card no-print" id="topic-filter-card">
         <div class="topic-filter-header" id="topic-filter-toggle" role="button" tabindex="0" aria-expanded="true">
@@ -107,9 +160,7 @@
                 <h4>📘 板塊 A：微觀經濟學（Microeconomics）</h4>
                 <button type="button" class="btn-ghost btn-sm" id="btn-toggle-micro">全選 / 取消</button>
               </div>
-              <div class="topic-cards-list" id="topic-list-micro">
-                <!-- Rendered by app.js -->
-              </div>
+              <div class="topic-cards-list" id="topic-list-micro"></div>
             </div>
 
             <!-- Group B: Macroeconomics (Units 8-12) -->
@@ -118,9 +169,7 @@
                 <h4>🌍 板塊 B：宏觀經濟學（Macroeconomics）</h4>
                 <button type="button" class="btn-ghost btn-sm" id="btn-toggle-macro">全選 / 取消</button>
               </div>
-              <div class="topic-cards-list" id="topic-list-macro">
-                <!-- Rendered by app.js -->
-              </div>
+              <div class="topic-cards-list" id="topic-list-macro"></div>
             </div>
           </div>
 
@@ -138,6 +187,7 @@
           <span class="quiz-progress-label" id="quiz-progress-label">第 1 / 20 題</span>
         </div>
         <div class="quiz-meta-right">
+          <span class="live-timer-pill" id="quiz-live-timer" hidden>⏱️ 01:20</span>
           <span class="live-score" id="quiz-live-score">正確：0 ｜ 錯題：0</span>
           <button class="btn-ghost btn-sm" id="btn-exit-drill" hidden>返回大循環</button>
         </div>
@@ -148,14 +198,10 @@
       </div>
 
       <!-- Question Stage -->
-      <div id="quiz-stage" class="quiz-stage no-print">
-        <!-- Rendered dynamically by app.js -->
-      </div>
+      <div id="quiz-stage" class="quiz-stage no-print"></div>
 
       <!-- Set Completion Summary Card -->
-      <div id="set-summary-stage" class="set-summary-stage no-print" hidden>
-        <!-- Rendered dynamically when 20/20 completed -->
-      </div>
+      <div id="set-summary-stage" class="set-summary-stage no-print" hidden></div>
     </section>
 
     <!-- ==================== VIEW 2: MISTAKE NOTEBOOKS ==================== -->
@@ -164,16 +210,12 @@
       <div id="notebooks-shelf-view" class="no-print">
         <div class="section-header">
           <div>
-            <h2>📚 我的 Set 錯題簿書架</h2>
-            <p class="section-desc">每完成 20 題自動封裝為獨立四宮格錯題簿；20 題全對則獲頒滿分勳章。</p>
+            <h2>📚 我的 Set 錯題簿書架（含 SRS 遺忘曲線排程）</h2>
+            <p class="section-desc">每完成 20 題（及點亮「🚩 靠撞/猶豫」的題目）自動封裝為獨立四宮格錯題簿；未懂 1 天後重溫、半懂 3 天後重溫，連續答對 2 次自動升級已掌握。</p>
           </div>
-          <div class="shelf-stats" id="shelf-stats">
-            <!-- Rendered by JS -->
-          </div>
+          <div class="shelf-stats" id="shelf-stats"></div>
         </div>
-        <div id="notebooks-grid" class="notebooks-grid">
-          <!-- Rendered by JS -->
-        </div>
+        <div id="notebooks-grid" class="notebooks-grid"></div>
       </div>
 
       <!-- Single Notebook Detail Mode (2x2 Four-Quadrant Viewer + Printable) -->
@@ -197,13 +239,136 @@
           </div>
         </div>
 
-        <div id="four-quadrant-list" class="four-quadrant-list">
-          <!-- Each mistake renders as a .mistake-sheet (2x2 four-quadrant layout) -->
-        </div>
+        <div id="four-quadrant-list" class="four-quadrant-list"></div>
       </div>
     </section>
 
-    <!-- ==================== VIEW 3: 5-SET DIAGNOSTIC REPORTS ==================== -->
+    <!-- ==================== VIEW 3: PHOTO SNAP DIAGNOSIS (影題即析 - 直式三段卡) ==================== -->
+    <section id="view-snap" class="view-section">
+      <div class="section-header no-print">
+        <div>
+          <h2>📸 影題即析（實體 Past Paper 掃描・極簡三段式診斷）</h2>
+          <p class="section-desc">做紙本 DSE / CEE 試卷遇到唔識或做錯？直接影相、揀相或貼上題目文字，即出「❌ 點解會錯 ➔ ✅ 實際係點 ➔ 💡 易記口訣」直式診斷卡！</p>
+        </div>
+        <div class="shelf-stats">
+          <button type="button" class="btn-secondary" id="btn-print-snaps">🖨️ 匯出影題筆記 PDF</button>
+        </div>
+      </div>
+
+      <!-- Input Card -->
+      <div class="snap-input-card no-print">
+        <div class="snap-api-bar" id="snap-api-bar" hidden>
+          <span>🔑 影題即析需使用免費 Google Gemini API Key：</span>
+          <input type="password" id="snap-inline-api-key" placeholder="貼上 Gemini API Key (AIzaSy...)" />
+          <button type="button" class="btn-primary btn-sm" id="btn-snap-save-key">儲存啟用</button>
+        </div>
+
+        <div class="snap-upload-row">
+          <label class="snap-upload-btn primary-cam">
+            📷 開啟相機影題
+            <input type="file" id="input-snap-camera" accept="image/*" capture="environment" hidden />
+          </label>
+          <label class="snap-upload-btn">
+            🖼️ 從相簿上傳截圖
+            <input type="file" id="input-snap-gallery" accept="image/*" hidden />
+          </label>
+          <button type="button" class="btn-ghost btn-sm" id="btn-snap-clear-img" hidden>✕ 移除圖片</button>
+        </div>
+
+        <div id="snap-preview-wrap" class="snap-preview-wrap" hidden>
+          <img id="snap-preview-img" alt="已選題目預覽" />
+        </div>
+
+        <div class="snap-text-row">
+          <label for="input-snap-text">或直接貼上題目文字／補充疑問（有相片可留空）：</label>
+          <textarea id="input-snap-text" rows="3" placeholder="例如：貼上 MC 題幹與 A/B/C/D 選項，或寫低「我唔明點解 (2) 係錯」..."></textarea>
+        </div>
+
+        <div class="snap-ans-row">
+          <div class="snap-ans-field">
+            <label for="select-snap-my-ans">我當時選的答案：</label>
+            <select id="select-snap-my-ans">
+              <option value="">未選／完全唔識</option>
+              <option value="A">我選了 A</option>
+              <option value="B">我選了 B</option>
+              <option value="C">我選了 C</option>
+              <option value="D">我選了 D</option>
+            </select>
+          </div>
+          <div class="snap-ans-field">
+            <label for="select-snap-correct-ans">正確答案（可留空由 AI 判斷）：</label>
+            <select id="select-snap-correct-ans">
+              <option value="">由 AI 自動判斷正解</option>
+              <option value="A">正解為 A</option>
+              <option value="B">正解為 B</option>
+              <option value="C">正解為 C</option>
+              <option value="D">正解為 D</option>
+            </select>
+          </div>
+          <button type="button" class="btn-primary snap-submit-btn" id="btn-run-snap">⚡ 立即生成三段式診斷</button>
+        </div>
+      </div>
+
+      <!-- Current / Latest Snap Result -->
+      <div id="snap-live-result" class="snap-live-result no-print"></div>
+
+      <!-- Saved Snap History List (Printable) -->
+      <div class="snap-history-section">
+        <h3 class="snap-history-heading no-print">🗂️ 影題筆記紀錄（共 <span id="snap-history-count">0</span> 題）</h3>
+        <div id="snap-history-list" class="snap-history-list"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: MNEMONICS & PERSONAL POCKET NOTES (口訣小筆記) ==================== -->
+    <section id="view-mnemonics" class="view-section">
+      <div class="section-header no-print">
+        <div>
+          <h2>🧠 DSE 經濟易記口訣寶庫 ＆ 我的口訣小筆記</h2>
+          <p class="section-desc">所有口訣均採「非強制自由勾選（Opt-in）」設計：只有你主動打勾（☑）或自創的口訣，才會收錄進「我的口訣小筆記」並匯出成考前口袋小抄 PDF！</p>
+        </div>
+        <div class="shelf-stats">
+          <button type="button" class="btn-secondary" id="btn-toggle-custom-mn-form">➕ 自創口訣</button>
+          <button type="button" class="btn-primary" id="btn-print-mnemonics">🖨️ 匯出考前口袋小抄 PDF</button>
+        </div>
+      </div>
+
+      <!-- Custom Mnemonic Creator Form -->
+      <div id="custom-mn-form-card" class="custom-mn-form-card no-print" hidden>
+        <h3>✍️ 新增我的自創口訣</h3>
+        <div class="custom-mn-grid">
+          <div>
+            <label for="custom-mn-unit">所屬單元</label>
+            <select id="custom-mn-unit"></select>
+          </div>
+          <div>
+            <label for="custom-mn-title">簡短口訣標題</label>
+            <input type="text" id="custom-mn-title" placeholder="例如：「五十三」銀行三級制口訣" />
+          </div>
+          <div class="full-span">
+            <label for="custom-mn-chant">順口溜／秒記金句</label>
+            <input type="text" id="custom-mn-chant" placeholder="例如：五＝RLB 50萬；十、三＝DTC 10萬兼3個月！" />
+          </div>
+          <div class="full-span">
+            <label for="custom-mn-breakdown">白話拆解與例子</label>
+            <textarea id="custom-mn-breakdown" rows="2" placeholder="寫下詳細解釋或易錯例子..."></textarea>
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
+          <button type="button" class="btn-ghost btn-sm" id="btn-cancel-custom-mn">取消</button>
+          <button type="button" class="btn-success btn-sm" id="btn-save-custom-mn">💾 儲存並收入小筆記</button>
+        </div>
+      </div>
+
+      <!-- Sub-tabs: My Pocket Notebook vs Full 36 Treasury -->
+      <div class="mn-subtabs no-print">
+        <button type="button" class="mn-subtab active" data-mn-tab="saved" id="mn-tab-saved">📒 我的口訣小筆記（已收錄 <span id="mn-saved-tab-count">0</span> 條）</button>
+        <button type="button" class="mn-subtab" data-mn-tab="treasury" id="mn-tab-treasury">💎 DSE 經濟易記口訣寶庫（12 單元全庫）</button>
+      </div>
+
+      <div id="mnemonics-list-container" class="mnemonics-list-container"></div>
+    </section>
+
+    <!-- ==================== VIEW 5: 5-SET DIAGNOSTIC REPORTS ==================== -->
     <section id="view-reports" class="view-section no-print">
       <div class="section-header">
         <div>
@@ -211,31 +376,23 @@
           <p class="section-desc">每完成一個 5-Set 大循環（100 題無重複覆蓋全部 12 單元），自動生成三層能力診斷與弱項加練方案。</p>
         </div>
       </div>
-
-      <!-- Current Cycle Live Coverage Card -->
-      <div id="current-cycle-overview" class="cycle-overview-card">
-        <!-- Rendered by JS -->
-      </div>
-
-      <!-- Archived Diagnostic Reports -->
-      <div id="reports-container" class="reports-container">
-        <!-- Rendered by JS -->
-      </div>
+      <div id="current-cycle-overview" class="cycle-overview-card"></div>
+      <div id="reports-container" class="reports-container"></div>
     </section>
 
-    <!-- ==================== VIEW 4: SETTINGS & SYNC ==================== -->
+    <!-- ==================== VIEW 6: SETTINGS & SYNC ==================== -->
     <section id="view-settings" class="view-section no-print">
       <div class="section-header">
         <div>
           <h2>⚙️ 跨裝置同步與題庫總覽</h2>
-          <p class="section-desc">支援 iPad / iPhone / 電腦之間以 JSON 檔案無縫同步刷題進度、錯題簿筆記與診斷報告。</p>
+          <p class="section-desc">支援 iPad / iPhone / 電腦之間以 JSON 檔案無縫同步刷題進度、錯題簿筆記、SRS 排程、影題紀錄與個人口訣小筆記。</p>
         </div>
       </div>
 
       <div class="settings-grid">
         <div class="settings-card">
           <h3>☁️ JSON 跨裝置備份與還原</h3>
-          <p>匯出所有作答紀錄、5-Set 大循環進度、錯題簿個人筆記與複習標記為 JSON 檔案，於另一裝置匯入即可無縫接續。</p>
+          <p>匯出所有作答紀錄、5-Set 大循環進度、錯題簿筆記、SRS 遺忘曲線排程、影題即析紀錄與口訣小筆記為 JSON 檔案，於另一裝置匯入即可無縫接續。</p>
           <div class="settings-actions">
             <button class="btn-primary" id="btn-export-json">⬇️ 匯出進度備份 (.json)</button>
             <label class="btn-secondary file-label">
@@ -252,22 +409,20 @@
         </div>
 
         <div class="settings-card settings-card-wide">
-          <h3>📘 5** 題庫覆蓋統計（三大題源 × 12 必修單元）</h3>
-          <div id="bank-stats-table" class="bank-stats-table">
-            <!-- Rendered by JS -->
-          </div>
+          <h3>📘 5** 題庫覆蓋統計（Billy Econ 歷屆純中文高清圖表庫 ＋ 三大精選庫 ＋ 24 組動態模型）</h3>
+          <div id="bank-stats-table" class="bank-stats-table"></div>
         </div>
 
         <div class="settings-card danger-zone settings-card-wide">
           <h3>⚠️ 重置本地學習紀錄</h3>
-          <p>清除所有 Set 進度、錯題簿及診斷報告，重新從第 1 輪 Set #1 開始（建議重置前先匯出 JSON 備份）。</p>
+          <p>清除所有 Set 進度、錯題簿、SRS 排程及診斷報告，重新從第 1 輪 Set #1 開始（建議重置前先匯出 JSON 備份）。</p>
           <button class="btn-danger" id="btn-reset-all">清除全部紀錄並重新開始</button>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- 5-Set Diagnostic Report Modal (Auto-triggered on Set 5, 10, 15...) -->
+  <!-- 5-Set Diagnostic Report Modal -->
   <div id="diagnostic-modal" class="modal-backdrop no-print" hidden role="dialog" aria-modal="true" aria-labelledby="modal-report-title">
     <div class="modal-panel">
       <div class="modal-header">
@@ -277,9 +432,15 @@
         </div>
         <button class="modal-close" id="btn-close-modal" aria-label="關閉報告">✕</button>
       </div>
-      <div id="modal-report-body" class="modal-body">
-        <!-- Rendered by JS -->
-      </div>
+      <div id="modal-report-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Diagram Zoom Lightbox Modal -->
+  <div id="diagram-lightbox" class="modal-backdrop no-print" hidden role="dialog" aria-modal="true" aria-label="高清經濟圖表放大檢視">
+    <div class="lightbox-panel">
+      <button type="button" class="lightbox-close" id="btn-close-lightbox" aria-label="關閉圖表">✕ 關閉</button>
+      <div id="lightbox-content" class="lightbox-content"></div>
     </div>
   </div>
 
@@ -294,34 +455,32 @@
         <button class="modal-close" id="btn-close-engine-modal" aria-label="關閉設定視窗">✕</button>
       </div>
       <div class="modal-body">
-        <p class="engine-intro">選擇你的出題引擎模式。兩種引擎均 100% 兼容 5-Set（100 題）全課題配額算法、20 題獨立四宮格錯題簿、第 5 Set 三層能力診斷報告與 Goodnotes A4 PDF 匯出。</p>
+        <p class="engine-intro">選擇你的出題引擎模式。兩種引擎均已整合最新匯入的 <strong>Billy Econ 8 本純中文＋高清圖表歷屆題庫</strong>、108 題精選庫與 24 組動態運算模型。</p>
 
         <div class="engine-options" id="engine-mode-options">
-          <!-- Mode 1: Offline Hybrid Infinite -->
           <label class="engine-option-card" id="engine-card-offline">
             <div class="engine-opt-head">
               <input type="radio" name="engine-mode" value="offline_hybrid" id="radio-engine-offline" checked />
               <div>
-                <div class="engine-opt-title">【預設】離線無限混合引擎（108 題精選庫 ＋ 動態參數無限題庫）</div>
-                <span class="engine-tag engine-tag-green">完全離線 · 零 API Key · 永不重複</span>
+                <div class="engine-opt-title">【預設】離線無限混合引擎（Billy Econ 歷屆庫 ＋ 108 精選 ＋ 動態參數無限題庫）</div>
+                <span class="engine-tag engine-tag-green">完全離線 · 高清圖表 · 永不重複</span>
               </div>
             </div>
             <p class="engine-opt-desc">
-              自動混合 108 題考評局／會考／DSE 精選靜態題庫與 24 組 5** 運算邏輯動態出題模型（隨機代入數值、物品、國家及情境），每次開新 Set 皆有新鮮題目，無須上網亦永遠刷不完。
+              自動混合超過 1,100 題考評局／Billy Econ 純中文高清圖表歷屆 MC 與 24 組 5** 動態參數出題模型，每次開新 Set 皆有新鮮真題與運算新題，無須上網亦永遠刷不完。
             </p>
           </label>
 
-          <!-- Mode 2: AI Cloud Infinite -->
           <label class="engine-option-card" id="engine-card-ai">
             <div class="engine-opt-head">
               <input type="radio" name="engine-mode" value="ai_gemini" id="radio-engine-ai" />
               <div>
-                <div class="engine-opt-title">【進階】AI 雲端無限原創引擎（Google Gemini API）</div>
-                <span class="engine-tag engine-tag-purple">即時原創情境題 · 離線自動無縫降級</span>
+                <div class="engine-opt-title">【進階】AI 雲端無限原創引擎（Google Gemini API 亦同時啟用「📸 影題即析」）</div>
+                <span class="engine-tag engine-tag-purple">即時原創情境題 · 支援影相掃描解題</span>
               </div>
             </div>
             <p class="engine-opt-desc">
-              填入你自己的免費 Google Gemini API Key（僅儲存於本機 <code>localStorage</code>，不經第三方伺服器）。每次開新 Set（20 題）時按 5-Set 大循環單元配額即時生成全新 DSE 5** 情境分析題；如遇離線或 API 額度上限，系統自動無縫降級回本地離線無限引擎，確保刷題永不中斷。
+              填入你自己的免費 Google Gemini API Key（僅儲存於本機 <code>localStorage</code>）。除可即時生成全新 DSE 5** 情境分析題外，亦可於「📸 影題即析」直接拍照掃描實體試卷；如遇離線將自動降級回本地離線無限引擎。
             </p>
 
             <div class="ai-config-box" id="ai-config-box">
@@ -335,7 +494,7 @@
               <div class="ai-field">
                 <label for="select-gemini-model">Gemini 模型</label>
                 <select id="select-gemini-model">
-                  <option value="gemini-2.5-flash">gemini-2.5-flash（推薦：高速高質 5** 解析）</option>
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（推薦：高速高質 5** 解析＋視覺掃描）</option>
                   <option value="gemini-2.0-flash">gemini-2.0-flash（穩定備援）</option>
                 </select>
               </div>
@@ -353,7 +512,9 @@
     </div>
   </div>
 
+  <script src="./cheatsheet_data.js"></script>
   <script src="./questions.js"></script>
+  <script src="./billy_questions.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

@@ -1,5 +1,8 @@
 /* ==========================================================================
-   HKDSE ECON 5** 全範圍 MC 刷題與智能四宮格錯題簿 - 核心引擎 (app.js)
+   HKDSE ECON 5** 全範圍 MC 刷題與智能四宮格錯題簿 - 終極完全體核心引擎 (app.js)
+   整合：Billy Econ 純中文高清圖表題庫 + 雙引擎無限題庫 + 微觀/宏觀多選專項特訓
+        + 80秒實戰限時與隱形失分分析 + 遺忘曲線 SRS + 5** 錦囊抽屜
+        + 影題即析三段卡 + 靠撞猶豫旗幟 & 50大高頻陷阱 + 自由勾選口訣小筆記
    ========================================================================== */
 
 (function () {
@@ -9,28 +12,46 @@
   const ENGINE_CONFIG_KEY = "hkdse_econ_5star_engine_v1";
   const SET_SIZE = 20;
   const SETS_PER_CYCLE = 5;
+  const TARGET_PACE_SEC = 80;
+  const HIDDEN_RISK_SEC = 110;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
   const ERROR_REASONS = [
     "概念混淆",
     "文字陷阱",
     "計算／圖表推論錯誤",
     "忽略隱含條件",
     "定義不清",
-    "審題粗心"
+    "審題粗心",
+    "靠運氣答對・概念未穩"
   ];
 
   const SOURCE_LABELS = {
     HKEAA: "考評局樣本/練習卷",
     HKCEE: "歷屆會考 CEE",
     HKDSE: "歷屆 DSE PP",
+    BILLY: "Billy Econ 精選 MC",
     DYNAMIC: "動態無限題庫（5** 運算模型）",
     AI: "AI 5** 原創模擬題"
   };
 
-  // Build lookup maps
-  const QUESTIONS = window.ECON_QUESTIONS || [];
+  // Merge static questions + Billy Econ questions (whether inside ECON_QUESTIONS or BILLY_QUESTIONS)
+  const RAW_STATIC = (window.ECON_QUESTIONS || []).concat(window.BILLY_QUESTIONS || []);
+  const SEEN_INIT_IDS = new Set();
+  const QUESTIONS = [];
+  RAW_STATIC.forEach((q) => {
+    if (q && q.id && !SEEN_INIT_IDS.has(q.id)) {
+      SEEN_INIT_IDS.add(q.id);
+      QUESTIONS.push(q);
+    }
+  });
+
   const UNITS = window.ECON_UNITS || [];
   const Q_MAP = new Map(QUESTIONS.map((q) => [q.id, q]));
   const UNIT_MAP = new Map(UNITS.map((u) => [u.id, u]));
+  const MNEMONICS = window.ECON_MNEMONICS || [];
+  const MN_MAP = new Map(MNEMONICS.map((m) => [m.id, m]));
+
   const MICRO_UNIT_IDS = [1, 2, 3, 4, 5, 6, 7];
   const MACRO_UNIT_IDS = [8, 9, 10, 11, 12];
   const UNIT_DISPLAY_LABELS = {
@@ -38,51 +59,29 @@
     10: "單元 10：貨幣與銀行（含存款創造與貨幣數量論）"
   };
 
-  // Engine Configuration (persisted in localStorage)
-  let engineConfig = loadEngineConfig();
+  // Curated Top 50 High-Trap Pool Builder (prioritizes highest-trap 5-star concepts)
+  const HIGH_TRAP_KEYWORDS = [
+    "不確定", "服務輸出", "旅客", "實質利率", "非預期", "流通速度", "超額儲備",
+    "沉沒成本", "次佳", "從價稅", "喪志", "公共物品", "堅尼系數", "貿易條件",
+    "儲備資產", "定額", "配額租金", "要素成本", "需求量", "供應彈性"
+  ];
 
-  // Application State
+  let engineConfig = loadEngineConfig();
   let state = loadState();
   let currentView = "quiz";
   let activeNotebookId = null;
   let activeMistakeFilter = "all";
+  let activeCheatTab = "micro";
+  let activeMnemonicSubtab = "saved";
   let isGeneratingAiSet = false;
 
-  function loadEngineConfig() {
-    const defaults = {
-      mode: "offline_hybrid", // "offline_hybrid" | "ai_gemini"
-      geminiApiKey: "",
-      geminiModel: "gemini-2.5-flash"
-    };
-    try {
-      const raw = localStorage.getItem(ENGINE_CONFIG_KEY);
-      if (!raw) return defaults;
-      const parsed = JSON.parse(raw);
-      return {
-        mode: parsed.mode === "ai_gemini" ? "ai_gemini" : "offline_hybrid",
-        geminiApiKey: typeof parsed.geminiApiKey === "string" ? parsed.geminiApiKey : "",
-        geminiModel: parsed.geminiModel || "gemini-2.5-flash"
-      };
-    } catch (e) {
-      return defaults;
-    }
-  }
+  // Per-question live timer state
+  let questionTimerId = null;
+  let questionActiveStartMs = Date.now();
+  let currentTrackQId = null;
 
-  function saveEngineConfig() {
-    try {
-      localStorage.setItem(ENGINE_CONFIG_KEY, JSON.stringify(engineConfig));
-    } catch (e) {
-      console.warn("Failed to save engine config:", e);
-    }
-  }
-
-  function getQuestionById(qId) {
-    if (Q_MAP.has(qId)) return Q_MAP.get(qId);
-    if (state && state.customQuestions && state.customQuestions[qId]) {
-      return state.customQuestions[qId];
-    }
-    return null;
-  }
+  // Pending photo snap base64 state
+  let pendingSnapImageDataUrl = null;
 
   // ==================== UTILITIES ====================
   function formatDate(d = new Date()) {
@@ -90,6 +89,13 @@
     const m = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}/${m}/${day}`;
+  }
+
+  function formatMMSS(sec) {
+    const abs = Math.max(0, Math.floor(Math.abs(sec)));
+    const mm = String(Math.floor(abs / 60)).padStart(2, "0");
+    const ss = String(abs % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
   }
 
   function escapeHtml(str) {
@@ -127,16 +133,96 @@
       el.style.transform = "translateY(8px)";
       el.style.transition = "opacity 0.25s ease, transform 0.25s ease";
       setTimeout(() => el.remove(), 260);
-    }, 2600);
+    }, 2800);
   }
 
-  // ==================== 5-SET (100 Q) FULL-COVERAGE & DUAL-ENGINE GENERATOR ====================
-  /**
-   * Generates a 5-Set × 20-slot unit quota plan (100 total slots):
-   * - Each of the 12 units is guaranteed 8 slots (96 total)
-   * - 4 extra random distinct units receive 1 extra slot -> 100 slots
-   * - Shuffled and split into 5 Sets of 20 unitIds.
-   */
+  function loadEngineConfig() {
+    const defaults = {
+      mode: "offline_hybrid",
+      geminiApiKey: "",
+      geminiModel: "gemini-2.5-flash"
+    };
+    try {
+      const raw = localStorage.getItem(ENGINE_CONFIG_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      return {
+        mode: parsed.mode === "ai_gemini" ? "ai_gemini" : "offline_hybrid",
+        geminiApiKey: typeof parsed.geminiApiKey === "string" ? parsed.geminiApiKey : "",
+        geminiModel: parsed.geminiModel || "gemini-2.5-flash"
+      };
+    } catch (e) {
+      return defaults;
+    }
+  }
+
+  function saveEngineConfig() {
+    try {
+      localStorage.setItem(ENGINE_CONFIG_KEY, JSON.stringify(engineConfig));
+    } catch (e) {
+      console.warn("Failed to save engine config:", e);
+    }
+  }
+
+  function getQuestionById(qId) {
+    if (Q_MAP.has(qId)) return Q_MAP.get(qId);
+    if (state && state.customQuestions && state.customQuestions[qId]) {
+      return state.customQuestions[qId];
+    }
+    return null;
+  }
+
+  // ==================== HD DIAGRAM RENDERING & LIGHTBOX ====================
+  function renderDiagramHTML(q) {
+    if (!q) return "";
+    if (q.svgDiagram) {
+      return `
+        <div class="q-diagram-box" data-zoom-type="svg" data-qid="${escapeHtml(q.id)}">
+          ${q.svgDiagram}
+          <span class="zoom-hint no-print">🔍 點擊放大高清矢量圖表</span>
+        </div>
+      `;
+    }
+    if (q.diagramImg) {
+      return `
+        <div class="q-diagram-box" data-zoom-type="img" data-zoom-src="${escapeHtml(q.diagramImg)}">
+          <img src="${escapeHtml(q.diagramImg)}" alt="經濟圖表 (${escapeHtml(q.source || q.id)})" loading="lazy" />
+          <span class="zoom-hint no-print">🔍 點擊放大檢視高清圖表細節</span>
+        </div>
+      `;
+    }
+    return "";
+  }
+
+  function openDiagramLightbox(htmlContent) {
+    const modal = document.getElementById("diagram-lightbox");
+    const box = document.getElementById("lightbox-content");
+    if (!modal || !box) return;
+    box.innerHTML = htmlContent;
+    modal.hidden = false;
+  }
+
+  function closeDiagramLightbox() {
+    const modal = document.getElementById("diagram-lightbox");
+    if (modal) modal.hidden = true;
+  }
+
+  function bindDiagramZoomHandlers(container) {
+    if (!container) return;
+    container.querySelectorAll(".q-diagram-box").forEach((box) => {
+      box.addEventListener("click", () => {
+        const zType = box.dataset.zoomType;
+        if (zType === "svg") {
+          const q = getQuestionById(box.dataset.qid);
+          if (q && q.svgDiagram) openDiagramLightbox(q.svgDiagram);
+        } else if (box.dataset.zoomSrc) {
+          openDiagramLightbox(`<img src="${escapeHtml(box.dataset.zoomSrc)}" alt="放大圖表" />`);
+        }
+      });
+    });
+  }
+
+  // ==================== 5-SET (100 Q) & DUAL-ENGINE GENERATOR ====================
   function generateCycleUnitQuotas() {
     const unitPool = [];
     UNITS.forEach((u) => {
@@ -151,11 +237,6 @@
     return quotas;
   }
 
-  /**
-   * Engine 1: Offline Hybrid Infinite Engine
-   * Mixes unseen 108 static 5** questions + 24 dynamic parametric templates.
-   * Guarantees zero duplicates within a cycle and infinite non-repeating Sets forever.
-   */
   function buildOfflineHybridSet(unitQuotaList, targetCustomStore, seenStaticSet) {
     const usedInThisSet = new Set();
     const ids = [];
@@ -165,8 +246,8 @@
       const unseenStatic = QUESTIONS.filter(
         (q) => q.unitId === unitId && !seenStaticSet.has(q.id) && !usedInThisSet.has(q.id)
       );
-      // Mix ~60% static (while unseen static remain) + ~40% dynamic parametric; 100% dynamic once static exhausted
-      const chooseDynamic = canDyn && (unseenStatic.length === 0 || Math.random() < 0.4);
+      // Mix ~72% static/Billy authentic past papers (while unseen remain) + ~28% dynamic parametric models
+      const chooseDynamic = canDyn && (unseenStatic.length === 0 || Math.random() < 0.28);
 
       if (!chooseDynamic && unseenStatic.length > 0) {
         const picked = unseenStatic[Math.floor(Math.random() * unseenStatic.length)];
@@ -179,7 +260,6 @@
         usedInThisSet.add(dynQ.id);
         ids.push(dynQ.id);
       } else {
-        // Safety fallback strictly within the requested unitId
         const sameUnitQs = QUESTIONS.filter((q) => q.unitId === unitId);
         const unusedSame = sameUnitQs.filter((q) => !usedInThisSet.has(q.id));
         const pool = unusedSame.length > 0 ? unusedSame : sameUnitQs;
@@ -198,11 +278,6 @@
     return quotas.map((qList) => buildOfflineHybridSet(qList, customStore, seenSet));
   }
 
-  /**
-   * Engine 2: AI Cloud Infinite Engine (Google Gemini API)
-   * Generates fresh HKDSE 5** scenario MC questions matching the exact unit quota for the Set.
-   * Automatically falls back to Engine 1 (Offline Hybrid Infinite) if offline or API fails.
-   */
   async function fetchGeminiBatch(unitIdsBatch, apiKey, model) {
     const unitListDesc = unitIdsBatch
       .map((uid, idx) => `第 ${idx + 1} 題：unitId=${uid}（${UNIT_MAP.get(uid)?.name || ""}）`)
@@ -220,7 +295,7 @@ ${unitListDesc}
   "question": "完整情境題幹（繁體中文）",
   "options": { "A": "...", "B": "...", "C": "...", "D": "..." },
   "correctAnswer": "A" 或 "B" 或 "C" 或 "D",
-  "defaultErrorReason": "從以下六項擇一：概念混淆 / 文字陷阱 / 計算／圖表推論錯誤 / 忽略隱含條件 / 定義不清 / 審題粗心",
+  "defaultErrorReason": "從以下五項擇一：概念混淆 / 文字陷阱 / 計算／圖表推論錯誤 / 忽略隱含條件 / 定義不清",
   "distractorDiagnosis": { "A": "盲點或正解分析", "B": "...", "C": "...", "D": "..." },
   "stepByStepLogic": ["1. 推論步驟一", "2. 推論步驟二", "3. 結論"],
   "examKeywords": ["關鍵詞1", "關鍵詞2", "關鍵詞3"],
@@ -240,10 +315,7 @@ ${unitListDesc}
       })
     });
 
-    if (!resp.ok) {
-      throw new Error(`Gemini API HTTP ${resp.status}`);
-    }
-
+    if (!resp.ok) throw new Error(`Gemini API HTTP ${resp.status}`);
     const data = await resp.json();
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
     const cleaned = text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
@@ -258,23 +330,8 @@ ${unitListDesc}
     for (const k of ["A", "B", "C", "D"]) {
       if (!raw.options[k]) return null;
     }
-    // Strictly enforce requested fallbackUnitId so topic-locked Sets never leak unselected units
     const uid = UNIT_MAP.has(Number(fallbackUnitId)) ? Number(fallbackUnitId) : Number(raw.unitId) || 1;
     const diag = raw.distractorDiagnosis || {};
-    const safeDiag = {
-      A: diag.A || "請核對本選項與題目條件之邏輯關係。",
-      B: diag.B || "請核對本選項與題目條件之邏輯關係。",
-      C: diag.C || "請核對本選項與題目條件之邏輯關係。",
-      D: diag.D || "請核對本選項與題目條件之邏輯關係。"
-    };
-    const steps = Array.isArray(raw.stepByStepLogic) && raw.stepByStepLogic.length > 0
-      ? raw.stepByStepLogic.map(String)
-      : ["1. 釐清題目核心經濟概念與條件。", "2. 逐一排除干擾選項並核對最終答案。"];
-    const keywords = Array.isArray(raw.examKeywords) && raw.examKeywords.length > 0
-      ? raw.examKeywords.map(String)
-      : ["HKDSE 5** 情境分析"];
-    const errReason = ERROR_REASONS.includes(raw.defaultErrorReason) ? raw.defaultErrorReason : "概念混淆";
-
     return {
       id: `AI-U${String(uid).padStart(2, "0")}-${Date.now().toString(36)}-${idx}-${Math.floor(Math.random() * 90 + 10)}`,
       unitId: uid,
@@ -290,10 +347,21 @@ ${unitListDesc}
         D: String(raw.options.D)
       },
       correctAnswer: raw.correctAnswer,
-      defaultErrorReason: errReason,
-      distractorDiagnosis: safeDiag,
-      stepByStepLogic: steps,
-      examKeywords: keywords,
+      defaultErrorReason: ERROR_REASONS.includes(raw.defaultErrorReason) ? raw.defaultErrorReason : "概念混淆",
+      distractorDiagnosis: {
+        A: diag.A || "請核對本選項與題目條件之邏輯關係。",
+        B: diag.B || "請核對本選項與題目條件之邏輯關係。",
+        C: diag.C || "請核對本選項與題目條件之邏輯關係。",
+        D: diag.D || "請核對本選項與題目條件之邏輯關係。"
+      },
+      stepByStepLogic:
+        Array.isArray(raw.stepByStepLogic) && raw.stepByStepLogic.length > 0
+          ? raw.stepByStepLogic.map(String)
+          : ["1. 釐清題目核心經濟概念與條件。", "2. 逐一排除干擾選項並核對最終答案。"],
+      examKeywords:
+        Array.isArray(raw.examKeywords) && raw.examKeywords.length > 0
+          ? raw.examKeywords.map(String)
+          : ["HKDSE 5** 情境分析"],
       pitfallTip: String(raw.pitfallTip || "細閱題幹限制條件，小心概念混淆與字眼陷阱！")
     };
   }
@@ -305,7 +373,6 @@ ${unitListDesc}
       throw new Error(!navigator.onLine ? "目前處於離線狀態" : "尚未填入 Gemini API Key");
     }
 
-    // Split 20 questions into 2 parallel batches of 10 for speed & JSON reliability
     const batch1Units = unitQuotaList.slice(0, 10);
     const batch2Units = unitQuotaList.slice(10, 20);
     const [res1, res2] = await Promise.all([
@@ -324,7 +391,6 @@ ${unitListDesc}
         state.customQuestions[validQ.id] = validQ;
         finalIds.push(validQ.id);
       } else {
-        // Fill any malformed slot seamlessly via Offline Infinite Engine
         const [fallbackId] = buildOfflineHybridSet([uid], state.customQuestions, seenSet);
         finalIds.push(fallbackId);
       }
@@ -334,28 +400,33 @@ ${unitListDesc}
     return finalIds;
   }
 
-  // ==================== STATE MANAGEMENT ====================
+  // ==================== STATE MANAGEMENT & MIGRATION ====================
   function createFreshState() {
     const customQuestions = {};
     const cycleUnitQuotas = generateCycleUnitQuotas();
     const seenSet = new Set();
     const firstSetIds = buildOfflineHybridSet(cycleUnitQuotas[0], customQuestions, seenSet);
     return {
-      version: 4,
+      version: 5,
       cycleNumber: 1,
       globalSetCounter: 1,
       customSetCounter: 1,
-      currentSetIndex: 0, // 0..4 within current 5-Set cycle
+      currentSetIndex: 0,
+      timedModeEnabled: false,
       selectedUnitIds: UNITS.map((u) => u.id),
-      filterCollapsed: false,
-      unitHistory: {}, // { [unitId]: { total, correct } }
+      filterCollapsed: true,
+      unitHistory: {},
+      srsQueue: {}, // { [qId]: { questionId, status, nextReviewAt, streak } }
+      savedMnemonicIds: [], // Strictly Opt-in! Starts empty.
+      customMnemonics: [], // User-created or Snap-saved mnemonics
+      snapRecords: [], // Photo Snap 3-section diagnostic history
       cycleUnitQuotas: cycleUnitQuotas,
       cycleSets: [firstSetIds, [], [], [], []],
       customQuestions: customQuestions,
       seenStaticIds: Array.from(seenSet),
-      cycleAnswers: {}, // { [qId]: { unitId, isCorrect, selected, errorReason } } for current cycle
+      cycleAnswers: {},
       activeSession: {
-        mode: "cycle", // "cycle" | "custom" | "drill"
+        mode: "cycle", // "cycle" | "custom" | "drill" | "srs" | "traps50"
         setNumber: 1,
         cycleNumber: 1,
         customUnitIds: null,
@@ -363,7 +434,8 @@ ${unitListDesc}
         drillUnitName: null,
         questionIds: firstSetIds.slice(),
         currentIndex: 0,
-        answers: {}, // { [qId]: { selected, isCorrect } }
+        answers: {}, // { [qId]: { selected, isCorrect, timeSpentSeconds } }
+        flagged: {}, // { [qId]: true }
         completed: false
       },
       notebooks: [],
@@ -393,6 +465,28 @@ ${unitListDesc}
     return hist;
   }
 
+  function backfillSrsQueue(parsed) {
+    const q = {};
+    if (Array.isArray(parsed.notebooks)) {
+      parsed.notebooks.forEach((nb) => {
+        (nb.mistakes || []).forEach((m) => {
+          if (!m || !m.questionId || q[m.questionId]) return;
+          if (m.reviewStatus === "mastered") {
+            q[m.questionId] = { questionId: m.questionId, status: "mastered", nextReviewAt: null, streak: 2 };
+          } else {
+            q[m.questionId] = {
+              questionId: m.questionId,
+              status: m.reviewStatus || "unmastered",
+              nextReviewAt: Date.now(), // Due immediately for legacy mistakes
+              streak: m.reviewStatus === "partial" ? 1 : 0
+            };
+          }
+        });
+      });
+    }
+    return q;
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -401,24 +495,22 @@ ${unitListDesc}
       if (!parsed || !parsed.activeSession || !Array.isArray(parsed.activeSession.questionIds)) {
         return createFreshState();
       }
-      // Migrate older saved states gracefully without losing any localStorage records
       if (!parsed.customQuestions) parsed.customQuestions = {};
       if (!Array.isArray(parsed.seenStaticIds)) parsed.seenStaticIds = [];
       if (!Array.isArray(parsed.cycleUnitQuotas) || parsed.cycleUnitQuotas.length !== 5) {
         parsed.cycleUnitQuotas = generateCycleUnitQuotas();
       }
-      if (!Array.isArray(parsed.selectedUnitIds)) {
-        parsed.selectedUnitIds = UNITS.map((u) => u.id);
-      }
-      if (typeof parsed.customSetCounter !== "number" || parsed.customSetCounter < 1) {
-        parsed.customSetCounter = 1;
-      }
-      if (typeof parsed.filterCollapsed !== "boolean") {
-        parsed.filterCollapsed = false;
-      }
-      if (!parsed.unitHistory || typeof parsed.unitHistory !== "object") {
-        parsed.unitHistory = backfillUnitHistory(parsed);
-      }
+      if (!Array.isArray(parsed.selectedUnitIds)) parsed.selectedUnitIds = UNITS.map((u) => u.id);
+      if (typeof parsed.customSetCounter !== "number" || parsed.customSetCounter < 1) parsed.customSetCounter = 1;
+      if (typeof parsed.filterCollapsed !== "boolean") parsed.filterCollapsed = false;
+      if (typeof parsed.timedModeEnabled !== "boolean") parsed.timedModeEnabled = false;
+      if (!parsed.unitHistory || typeof parsed.unitHistory !== "object") parsed.unitHistory = backfillUnitHistory(parsed);
+      if (!parsed.srsQueue || typeof parsed.srsQueue !== "object") parsed.srsQueue = backfillSrsQueue(parsed);
+      if (!Array.isArray(parsed.savedMnemonicIds)) parsed.savedMnemonicIds = [];
+      if (!Array.isArray(parsed.customMnemonics)) parsed.customMnemonics = [];
+      if (!Array.isArray(parsed.snapRecords)) parsed.snapRecords = [];
+      if (!parsed.activeSession.flagged) parsed.activeSession.flagged = {};
+
       const hasAllActive = parsed.activeSession.questionIds.every(
         (id) => Q_MAP.has(id) || Boolean(parsed.customQuestions[id])
       );
@@ -437,28 +529,230 @@ ${unitListDesc}
     }
   }
 
+  // ==================== SRS SPACED REPETITION ENGINE ====================
+  function scheduleSrsForQuestion(qId, newStatus, customDelayMs) {
+    if (!state.srsQueue) state.srsQueue = {};
+    if (newStatus === "mastered") {
+      state.srsQueue[qId] = { questionId: qId, status: "mastered", nextReviewAt: null, streak: 2 };
+    } else if (newStatus === "partial") {
+      const delay = typeof customDelayMs === "number" ? customDelayMs : 3 * DAY_MS;
+      state.srsQueue[qId] = {
+        questionId: qId,
+        status: "partial",
+        nextReviewAt: Date.now() + delay,
+        streak: Math.max(1, state.srsQueue[qId]?.streak || 1)
+      };
+    } else {
+      const delay = typeof customDelayMs === "number" ? customDelayMs : 1 * DAY_MS;
+      state.srsQueue[qId] = {
+        questionId: qId,
+        status: "unmastered",
+        nextReviewAt: Date.now() + delay,
+        streak: 0
+      };
+    }
+
+    // Sync status across all notebooks containing this questionId
+    state.notebooks.forEach((nb) => {
+      nb.mistakes.forEach((m) => {
+        if (m.questionId === qId) {
+          m.reviewStatus = newStatus;
+          m.nextReviewAt = state.srsQueue[qId].nextReviewAt;
+          m.srsStreak = state.srsQueue[qId].streak;
+        }
+      });
+    });
+  }
+
+  function getDueSrsQuestionIds() {
+    const now = Date.now();
+    const due = [];
+    Object.values(state.srsQueue || {}).forEach((item) => {
+      if (!item || item.status === "mastered") return;
+      if (!getQuestionById(item.questionId)) return;
+      if (!item.nextReviewAt || item.nextReviewAt <= now) {
+        due.push(item.questionId);
+      }
+    });
+    return due;
+  }
+
+  function getUpcomingSrsQuestionIds() {
+    const upcoming = [];
+    Object.values(state.srsQueue || {}).forEach((item) => {
+      if (!item || item.status === "mastered") return;
+      if (getQuestionById(item.questionId)) upcoming.push(item.questionId);
+    });
+    return upcoming;
+  }
+
+  function startSrsReviewSession(idsToReview) {
+    const batch = shuffle(idsToReview).slice(0, 20);
+    if (batch.length === 0) return;
+    state.activeSession = {
+      mode: "srs",
+      setNumber: state.globalSetCounter,
+      cycleNumber: state.cycleNumber,
+      customUnitIds: null,
+      drillUnitId: null,
+      drillUnitName: `SRS 到期錯題清零（${batch.length} 題）`,
+      questionIds: batch,
+      currentIndex: 0,
+      answers: {},
+      flagged: {},
+      completed: false
+    };
+    saveState();
+    updateChrome();
+    switchView("quiz");
+    showToast(`📅 已進入「到期錯題清零特訓」（共 ${batch.length} 題，連續答對 2 次自動升級已掌握）！`);
+  }
+
+  // ==================== 80s PACE TIMER ENGINE ====================
+  function stopQuestionTimer() {
+    if (questionTimerId) {
+      clearInterval(questionTimerId);
+      questionTimerId = null;
+    }
+  }
+
+  function updateLiveTimerBadge(elapsedSec, isAnswered) {
+    const timerEl = document.getElementById("quiz-live-timer");
+    if (!timerEl) return;
+    if (!state.timedModeEnabled) {
+      timerEl.hidden = true;
+      return;
+    }
+    timerEl.hidden = false;
+    if (isAnswered) {
+      timerEl.classList.toggle("overtime", elapsedSec > TARGET_PACE_SEC);
+      timerEl.textContent =
+        elapsedSec > TARGET_PACE_SEC
+          ? `⚠️ 本題耗時 ${elapsedSec} 秒（超時 ${elapsedSec - TARGET_PACE_SEC}s）`
+          : `⏱️ 本題耗時 ${elapsedSec} 秒`;
+      return;
+    }
+
+    const remain = TARGET_PACE_SEC - elapsedSec;
+    if (remain >= 0) {
+      timerEl.classList.remove("overtime");
+      timerEl.textContent = `⏱️ 倒數 ${formatMMSS(remain)}`;
+    } else {
+      const over = elapsedSec - TARGET_PACE_SEC;
+      timerEl.classList.add("overtime");
+      timerEl.textContent = `⚠️ 超時 +${formatMMSS(over)}（共 ${elapsedSec}s）`;
+    }
+  }
+
+  function startOrSyncQuestionTimer(qId, existingAns) {
+    stopQuestionTimer();
+    if (existingAns) {
+      currentTrackQId = qId;
+      updateLiveTimerBadge(existingAns.timeSpentSeconds || 0, true);
+      return;
+    }
+    if (currentTrackQId !== qId) {
+      currentTrackQId = qId;
+      questionActiveStartMs = Date.now();
+    }
+    const tick = () => {
+      const elapsed = Math.max(1, Math.round((Date.now() - questionActiveStartMs) / 1000));
+      updateLiveTimerBadge(elapsed, false);
+    };
+    tick();
+    questionTimerId = setInterval(tick, 1000);
+  }
+
+  // ==================== OPT-IN MNEMONIC HELPERS ====================
+  function isMnemonicSaved(mnId) {
+    if (!mnId) return false;
+    if ((state.savedMnemonicIds || []).includes(mnId)) return true;
+    return (state.customMnemonics || []).some((cm) => cm.id === mnId && cm.saved !== false);
+  }
+
+  function toggleMnemonicOptIn(mnId) {
+    if (!state.savedMnemonicIds) state.savedMnemonicIds = [];
+    const customObj = (state.customMnemonics || []).find((c) => c.id === mnId);
+    if (customObj) {
+      customObj.saved = customObj.saved === false ? true : false;
+      saveState();
+      updateChrome();
+      showToast(customObj.saved ? "☑ 已收入「我的口訣小筆記」" : "已從「我的口訣小筆記」移除");
+      return customObj.saved;
+    }
+
+    const idx = state.savedMnemonicIds.indexOf(mnId);
+    let nowSaved = false;
+    if (idx >= 0) {
+      state.savedMnemonicIds.splice(idx, 1);
+      nowSaved = false;
+    } else {
+      state.savedMnemonicIds.push(mnId);
+      nowSaved = true;
+    }
+    saveState();
+    updateChrome();
+    showToast(nowSaved ? "☑ 已收入「我的口訣小筆記」" : "已從「我的口訣小筆記」移除");
+    return nowSaved;
+  }
+
+  function findBestMnemonicForQuestion(q) {
+    if (!q) return null;
+    const unitMns = MNEMONICS.filter((m) => m.unitId === q.unitId);
+    if (unitMns.length === 0) return null;
+    const hay = `${q.question} ${(q.examKeywords || []).join(" ")} ${q.pitfallTip || ""}`;
+    for (const m of unitMns) {
+      const tokens = m.title.replace(/[「」『』（）()]/g, " ").split(/\s+/).filter((w) => w.length >= 2);
+      if (tokens.some((tk) => hay.includes(tk))) return m;
+    }
+    return unitMns[0];
+  }
+
+  function renderOptInMnemonicHTML(mn) {
+    if (!mn) return "";
+    const saved = isMnemonicSaved(mn.id);
+    return `
+      <div class="optin-mn-box">
+        <div class="optin-mn-text">
+          <strong>🧠 對應記憶口訣：${escapeHtml(mn.title)}</strong>
+          <span>${escapeHtml(mn.chant)}</span>
+        </div>
+        <button type="button" class="optin-mn-check-btn ${saved ? "saved" : ""}" data-optin-mn="${escapeHtml(mn.id)}">
+          ${saved ? "☑ 已收入口訣小筆記" : "☐ 收入我的口訣小筆記"}
+        </button>
+      </div>
+    `;
+  }
+
+  function bindOptInMnemonicButtons(container, onAfterToggle) {
+    if (!container) return;
+    container.querySelectorAll("[data-optin-mn]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const mnId = btn.dataset.optinMn;
+        const nowSaved = toggleMnemonicOptIn(mnId);
+        btn.classList.toggle("saved", nowSaved);
+        btn.textContent = nowSaved ? "☑ 已收入口訣小筆記" : "☐ 收入我的口訣小筆記";
+        if (typeof onAfterToggle === "function") onAfterToggle();
+      });
+    });
+  }
+
   // ==================== MICRO-ANIMATIONS ====================
   function spawnConfetti() {
     const layer = document.getElementById("confetti-layer");
     if (!layer) return;
     const colors = ["#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#06b6d4", "#8b5cf6"];
-    const count = 24;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < 24; i++) {
       const p = document.createElement("span");
       p.className = "confetti-piece";
-      const startX = 15 + Math.random() * 70;
-      const dx = (Math.random() - 0.5) * 220;
-      const dy = 110 + Math.random() * 190;
-      const rot = (Math.random() - 0.5) * 520;
-      p.style.left = `${startX}vw`;
+      p.style.left = `${15 + Math.random() * 70}vw`;
       p.style.top = `${10 + Math.random() * 24}px`;
       p.style.background = colors[i % colors.length];
-      p.style.setProperty("--dx", `${dx}px`);
-      p.style.setProperty("--dy", `${dy}px`);
-      p.style.setProperty("--rot", `${rot}deg`);
-      if (i % 3 === 0) {
-        p.style.borderRadius = "50%";
-      }
+      p.style.setProperty("--dx", `${(Math.random() - 0.5) * 220}px`);
+      p.style.setProperty("--dy", `${110 + Math.random() * 190}px`);
+      p.style.setProperty("--rot", `${(Math.random() - 0.5) * 520}deg`);
+      if (i % 3 === 0) p.style.borderRadius = "50%";
       layer.appendChild(p);
       setTimeout(() => p.remove(), 820);
     }
@@ -498,25 +792,36 @@ ${unitListDesc}
     }, 640);
   }
 
-  // ==================== HEADER & CYCLE RIBBON ====================
+  // ==================== HEADER & CYCLE / SRS RIBBON ====================
   function getCoveredUnitsInCurrentCycle() {
     const covered = new Set();
-    Object.values(state.cycleAnswers).forEach((rec) => {
+    Object.values(state.cycleAnswers || {}).forEach((rec) => {
       if (rec && rec.unitId) covered.add(rec.unitId);
     });
     return covered;
   }
 
   function getTotalMistakesCount() {
-    return state.notebooks.reduce((sum, nb) => sum + nb.mistakes.length, 0);
+    return (state.notebooks || []).reduce((sum, nb) => sum + nb.mistakes.length, 0);
+  }
+
+  function getSavedMnemonicsTotalCount() {
+    const builtInCount = (state.savedMnemonicIds || []).filter((id) => MN_MAP.has(id)).length;
+    const customCount = (state.customMnemonics || []).filter((c) => c.saved !== false).length;
+    return builtInCount + customCount;
   }
 
   function updateChrome() {
-    // Nav badges
     const mistakeCountEl = document.getElementById("nav-mistake-count");
-    if (mistakeCountEl) {
-      mistakeCountEl.textContent = String(getTotalMistakesCount());
+    if (mistakeCountEl) mistakeCountEl.textContent = String(getTotalMistakesCount());
+
+    const mnCountEl = document.getElementById("nav-mnemonic-count");
+    if (mnCountEl) {
+      const mCnt = getSavedMnemonicsTotalCount();
+      mnCountEl.textContent = String(mCnt);
+      mnCountEl.hidden = mCnt === 0;
     }
+
     const reportCountEl = document.getElementById("nav-report-count");
     if (reportCountEl) {
       const rCount = state.diagnosticReports.length;
@@ -531,6 +836,16 @@ ${unitListDesc}
       engineDot.classList.toggle("ai-active", isAi);
     }
 
+    const timedCheckbox = document.getElementById("toggle-timed-mode");
+    if (timedCheckbox) timedCheckbox.checked = Boolean(state.timedModeEnabled);
+
+    // SRS Capsule
+    const dueIds = getDueSrsQuestionIds();
+    const srsBtn = document.getElementById("btn-srs-capsule");
+    const srsCountEl = document.getElementById("srs-due-count");
+    if (srsCountEl) srsCountEl.textContent = String(dueIds.length);
+    if (srsBtn) srsBtn.classList.toggle("has-due", dueIds.length > 0);
+
     // Cycle ribbon
     const cycleBadge = document.getElementById("cycle-badge");
     const cycleText = document.getElementById("cycle-status-text");
@@ -539,9 +854,7 @@ ${unitListDesc}
     const coveredUnits = getCoveredUnitsInCurrentCycle().size;
     const displaySetIdx = Math.min(state.currentSetIndex + 1, SETS_PER_CYCLE);
 
-    if (cycleBadge) {
-      cycleBadge.textContent = `第 ${state.cycleNumber} 輪大循環`;
-    }
+    if (cycleBadge) cycleBadge.textContent = `第 ${state.cycleNumber} 輪大循環`;
     if (cycleText) {
       cycleText.textContent = `大循環進度：第 ${displaySetIdx} / ${SETS_PER_CYCLE} Set（已覆蓋 ${coveredUnits}/12 單元）`;
     }
@@ -549,7 +862,6 @@ ${unitListDesc}
     if (cycleDots) {
       let dotsHtml = "";
       for (let i = 0; i < SETS_PER_CYCLE; i++) {
-        const setNumInCycle = i + 1;
         let cls = "cycle-dot";
         let icon = "";
         if (i < state.currentSetIndex) {
@@ -559,7 +871,7 @@ ${unitListDesc}
           cls += " current";
           icon = "● ";
         }
-        dotsHtml += `<span class="${cls}">${icon}Set ${setNumInCycle}</span>`;
+        dotsHtml += `<span class="${cls}">${icon}Set ${i + 1}</span>`;
       }
       cycleDots.innerHTML = dotsHtml;
     }
@@ -568,10 +880,12 @@ ${unitListDesc}
   // ==================== VIEW NAVIGATION ====================
   function switchView(viewName) {
     currentView = viewName;
+    if (viewName !== "quiz") stopQuestionTimer();
+
     document.querySelectorAll(".view-section").forEach((sec) => {
       sec.classList.toggle("active", sec.id === `view-${viewName}`);
     });
-    document.querySelectorAll(".nav-btn").forEach((btn) => {
+    document.querySelectorAll(".nav-btn[data-view]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === viewName);
     });
 
@@ -584,6 +898,10 @@ ${unitListDesc}
         activeNotebookId = null;
         renderNotebooksShelf();
       }
+    } else if (viewName === "snap") {
+      renderSnapView();
+    } else if (viewName === "mnemonics") {
+      renderMnemonicsView();
     } else if (viewName === "reports") {
       renderReportsView();
     } else if (viewName === "settings") {
@@ -594,6 +912,13 @@ ${unitListDesc}
   }
 
   // ==================== QUIZ VIEW ====================
+  function formatSourceBadgeText(q) {
+    if (q.sourceType === "DYNAMIC" || q.sourceType === "AI" || q.sourceType === "BILLY") {
+      return q.source;
+    }
+    return `${SOURCE_LABELS[q.sourceType] || q.sourceType} · ${q.source}`;
+  }
+
   function renderQuizView(animateSlide = false) {
     const session = state.activeSession;
     const quizStage = document.getElementById("quiz-stage");
@@ -604,7 +929,10 @@ ${unitListDesc}
     const progressFill = document.getElementById("quiz-progress-fill");
     const exitDrillBtn = document.getElementById("btn-exit-drill");
 
+    renderTopicFilter();
+
     if (isGeneratingAiSet) {
+      stopQuestionTimer();
       quizStage.hidden = false;
       summaryStage.hidden = true;
       quizStage.innerHTML = `
@@ -612,7 +940,7 @@ ${unitListDesc}
           <div class="ai-spinner"></div>
           <h3 style="margin:0 0 8px;">✨ AI 雲端無限引擎正在即時出題...</h3>
           <p style="margin:0; color:var(--ink-secondary); font-size:0.9rem;">
-            正按第 ${state.cycleNumber} 輪 5-Set 大循環單元配額生成 20 題全新 HKDSE 5** 情境分析題（如遇離線或限額將自動無縫切換至本地離線無限引擎）
+            正按指定單元配額生成 20 題全新 HKDSE 5** 情境分析題（如遇離線或限額將自動無縫切換至本地離線無限引擎）
           </p>
         </div>
       `;
@@ -620,6 +948,9 @@ ${unitListDesc}
     }
 
     if (session.completed) {
+      stopQuestionTimer();
+      const timerEl = document.getElementById("quiz-live-timer");
+      if (timerEl) timerEl.hidden = true;
       quizStage.hidden = true;
       summaryStage.hidden = false;
       renderSetSummary();
@@ -651,22 +982,32 @@ ${unitListDesc}
       setTag.textContent = `🎯 專項特訓 Set #${session.setNumber} · 鎖定 ${lockCount} 個課題`;
       setTag.classList.add("drill-mode");
       exitDrillBtn.hidden = false;
+    } else if (session.mode === "srs") {
+      setTag.textContent = `📅 ${session.drillUnitName || "SRS 到期錯題清零特訓"}`;
+      setTag.classList.add("drill-mode");
+      exitDrillBtn.hidden = false;
+    } else if (session.mode === "traps50") {
+      setTag.textContent = `🔥 考前必刷：50 大高頻陷阱特訓（本輪 20 題）`;
+      setTag.classList.add("drill-mode");
+      exitDrillBtn.hidden = false;
     } else {
       setTag.textContent = `Set #${session.setNumber} · 全範圍綜合卷（第 ${state.currentSetIndex + 1}/5 Set）`;
       setTag.classList.remove("drill-mode");
       exitDrillBtn.hidden = true;
     }
 
-    renderTopicFilter();
-
     progressLabel.textContent = `第 ${idx + 1} / ${total} 題`;
     liveScore.textContent = `正確：${correctSoFar} ｜ 錯題：${wrongSoFar}`;
     const pct = Math.round(((idx + (session.answers[qId] ? 1 : 0)) / total) * 100);
     progressFill.style.width = `${Math.max(5, pct)}%`;
 
+    if (!session.flagged) session.flagged = {};
+    const isFlagged = Boolean(session.flagged[qId]);
     const existingAns = session.answers[qId];
     const isAnswered = Boolean(existingAns);
     const isLastQuestion = idx === total - 1;
+
+    startOrSyncQuestionTimer(qId, existingAns);
 
     const optionsHtml = ["A", "B", "C", "D"]
       .map((letter) => {
@@ -695,20 +1036,33 @@ ${unitListDesc}
     if (isAnswered) {
       const ok = existingAns.isCorrect;
       const chosenDiagnosis = q.distractorDiagnosis[existingAns.selected] || "";
+      const matchedMn = findBestMnemonicForQuestion(q);
+
       const nextBtnText = isLastQuestion
         ? session.mode === "drill"
           ? "完成 10 題弱項加練並結算"
+          : session.mode === "srs"
+          ? "完成到期錯題清零並檢視成果 📅"
+          : session.mode === "traps50"
+          ? "完成高頻陷阱衝刺並生成錯題簿 🔥"
           : session.mode === "custom"
           ? `完成專項特訓 Set #${session.setNumber} 並生成錯題簿 📒`
           : "完成本 Set 並生成錯題簿 📒"
         : "下一題 →";
 
+      let verdictNote = "";
+      if (ok && isFlagged) {
+        verdictNote = "✓ 雖然答對，但你點亮了「🚩 靠撞/猶豫」— 結算時將強制收錄入錯題簿鞏固概念！";
+      } else if (ok) {
+        verdictNote = `✓ 答對！5** 思維精準到位（耗時 ${existingAns.timeSpentSeconds || 1} 秒）`;
+      } else {
+        verdictNote = `✗ 答錯（你選了 ${existingAns.selected}，正確答案為 ${q.correctAnswer}）— 已自動收錄至錯題簿`;
+      }
+
       explanationHtml = `
-        <div class="explanation-box ${ok ? "correct-theme" : "wrong-theme"}">
+        <div class="explanation-box ${ok && !isFlagged ? "correct-theme" : "wrong-theme"}">
           <div class="exp-header">
-            <span class="exp-verdict ${ok ? "ok" : "err"}">
-              ${ok ? "✓ 答對！5** 思維精準到位" : `✗ 答錯（你選了 ${existingAns.selected}，正確答案為 ${q.correctAnswer}）— 已自動收錄至本 Set 錯題簿`}
-            </span>
+            <span class="exp-verdict ${ok && !isFlagged ? "ok" : "err"}">${escapeHtml(verdictNote)}</span>
           </div>
 
           <div class="exp-section">
@@ -719,18 +1073,20 @@ ${unitListDesc}
           <div class="exp-section">
             <h4>5** 級別標準推論步驟</h4>
             <ol class="exp-steps">
-              ${q.stepByStepLogic.map((s) => `<li>${escapeHtml(s.replace(/^\d+\.\s*/, ""))}</li>`).join("")}
+              ${(q.stepByStepLogic || []).map((s) => `<li>${escapeHtml(String(s).replace(/^\d+\.\s*/, ""))}</li>`).join("")}
             </ol>
           </div>
 
           <div class="exp-section">
             <h4>考評局核心關鍵詞</h4>
             <div class="keyword-chips">
-              ${q.examKeywords.map((kw) => `<span class="keyword-chip">${escapeHtml(kw)}</span>`).join("")}
+              ${(q.examKeywords || []).map((kw) => `<span class="keyword-chip">${escapeHtml(kw)}</span>`).join("")}
             </div>
           </div>
 
           <div class="exp-pitfall">💡 避坑口訣：${escapeHtml(q.pitfallTip)}</div>
+
+          ${renderOptInMnemonicHTML(matchedMn)}
 
           <div class="exp-actions">
             <button class="${isLastQuestion ? "btn-success" : "btn-primary"}" id="btn-next-question">
@@ -746,16 +1102,20 @@ ${unitListDesc}
         <div class="q-badges">
           <div class="q-badges-left">
             <span class="badge badge-unit">${escapeHtml(q.unit)}</span>
-            <span class="badge badge-source-${q.sourceType}">${escapeHtml(
-              q.sourceType === "DYNAMIC" || q.sourceType === "AI"
-                ? q.source
-                : `${SOURCE_LABELS[q.sourceType]} · ${q.source}`
-            )}</span>
+            <span class="badge badge-source-${escapeHtml(q.sourceType)}">${escapeHtml(formatSourceBadgeText(q))}</span>
           </div>
           <span class="difficulty-stars" title="難度 ${q.difficulty}/5">難度 ${renderStars(q.difficulty)}</span>
         </div>
 
         <p class="q-stem">${escapeHtml(q.question)}</p>
+
+        ${renderDiagramHTML(q)}
+
+        <div class="q-action-strip">
+          <button type="button" class="flag-guess-btn ${isFlagged ? "flagged" : ""}" id="btn-flag-guess">
+            ${isFlagged ? "🚩 已標記靠撞／猶豫（答對亦強制入錯題簿）" : "🚩 靠撞／猶豫（不確定時點亮）"}
+          </button>
+        </div>
 
         <div class="options-list">
           ${optionsHtml}
@@ -765,16 +1125,28 @@ ${unitListDesc}
       </article>
     `;
 
-    // Bind option clicks
+    bindDiagramZoomHandlers(quizStage);
+    bindOptInMnemonicButtons(quizStage);
+
+    const flagBtn = document.getElementById("btn-flag-guess");
+    if (flagBtn) {
+      flagBtn.addEventListener("click", () => {
+        session.flagged[qId] = !session.flagged[qId];
+        saveState();
+        renderQuizView(false);
+        if (session.flagged[qId]) {
+          showToast("🚩 已點亮「靠撞/猶豫」旗幟：即使蒙對亦會收錄入錯題簿！");
+        }
+      });
+    }
+
     if (!isAnswered) {
       quizStage.querySelectorAll(".option-btn").forEach((btn) => {
         btn.addEventListener("click", () => handleAnswerSelect(q, btn.dataset.option, btn));
       });
     } else {
       const nextBtn = document.getElementById("btn-next-question");
-      if (nextBtn) {
-        nextBtn.addEventListener("click", () => handleNextOrFinish());
-      }
+      if (nextBtn) nextBtn.addEventListener("click", () => handleNextOrFinish());
     }
   }
 
@@ -782,42 +1154,66 @@ ${unitListDesc}
     const session = state.activeSession;
     if (session.answers[q.id]) return;
 
+    stopQuestionTimer();
+    const elapsedSec = Math.max(1, Math.round((Date.now() - questionActiveStartMs) / 1000));
     const isCorrect = selectedLetter === q.correctAnswer;
+    const isFlagged = Boolean(session.flagged && session.flagged[q.id]);
+
     session.answers[q.id] = {
       selected: selectedLetter,
       isCorrect: isCorrect,
+      timeSpentSeconds: elapsedSec,
       timestamp: Date.now()
     };
 
-    // Record cumulative per-unit historical stats for Topic Filter badges
+    // Cumulative historical stats
     if (!state.unitHistory) state.unitHistory = {};
     if (!state.unitHistory[q.unitId]) state.unitHistory[q.unitId] = { total: 0, correct: 0 };
     state.unitHistory[q.unitId].total += 1;
     if (isCorrect) state.unitHistory[q.unitId].correct += 1;
 
-    // Record into current 5-Set cycle coverage if in cycle mode
+    // SRS progression when in SRS mode
+    if (session.mode === "srs") {
+      const prevStreak = state.srsQueue?.[q.id]?.streak || 0;
+      if (isCorrect && !isFlagged) {
+        const nextStreak = prevStreak + 1;
+        if (nextStreak >= 2) {
+          scheduleSrsForQuestion(q.id, "mastered");
+          showToast("🎉 連續答對 2 次！此題已自動升級為「已掌握」並移出到期隊列！");
+        } else {
+          scheduleSrsForQuestion(q.id, "partial", 3 * DAY_MS);
+          state.srsQueue[q.id].streak = 1;
+          showToast("👍 答對第 1 次！狀態轉為「半懂」，將於 3 天後到期進行第 2 次確認。");
+        }
+      } else {
+        scheduleSrsForQuestion(q.id, "unmastered", 1 * DAY_MS);
+        showToast("🔄 此題尚未穩固，已排程於 1 天後再次重溫！");
+      }
+    }
+
     if (session.mode === "cycle") {
       state.cycleAnswers[q.id] = {
         unitId: q.unitId,
-        isCorrect: isCorrect,
+        isCorrect: isCorrect && !isFlagged,
         selected: selectedLetter,
-        errorReason: q.defaultErrorReason || "概念混淆"
+        errorReason: isCorrect && isFlagged ? "靠運氣答對・概念未穩" : q.defaultErrorReason || "概念混淆"
       };
     }
 
     saveState();
     updateChrome();
 
-    // Trigger micro-animations before re-rendering explanation
-    if (isCorrect) {
+    if (isCorrect && !isFlagged) {
       clickedBtn.classList.add("is-correct", "pulse-success");
       spawnConfetti();
+    } else if (isCorrect && isFlagged) {
+      clickedBtn.classList.add("is-correct");
+      spawnFlyingMistakeCard(clickedBtn);
     } else {
       clickedBtn.classList.add("is-wrong", "shake-error");
       spawnFlyingMistakeCard(clickedBtn);
     }
 
-    // Re-render with full explanation after crisp feedback beat
     setTimeout(() => {
       renderQuizView(false);
     }, isCorrect ? 220 : 340);
@@ -829,11 +1225,10 @@ ${unitListDesc}
 
     if (session.currentIndex < total - 1) {
       const card = document.getElementById("active-question-card");
-      if (card) {
-        card.classList.add("slide-out-left");
-      }
+      if (card) card.classList.add("slide-out-left");
       setTimeout(() => {
         session.currentIndex += 1;
+        currentTrackQId = null;
         saveState();
         renderQuizView(true);
       }, 200);
@@ -843,6 +1238,7 @@ ${unitListDesc}
   }
 
   function finalizeCurrentSet() {
+    stopQuestionTimer();
     const session = state.activeSession;
     session.completed = true;
 
@@ -853,16 +1249,25 @@ ${unitListDesc}
     session.questionIds.forEach((qId) => {
       const ans = session.answers[qId];
       const q = getQuestionById(qId);
+      const isFlagged = Boolean(session.flagged && session.flagged[qId]);
       if (ans && ans.isCorrect) {
         correctCount += 1;
-      } else if (ans && q) {
+      }
+      // Include in mistake notebook if wrong OR if flagged with 🚩 靠撞/猶豫!
+      if (ans && q && (!ans.isCorrect || isFlagged)) {
+        const lucky = ans.isCorrect && isFlagged;
         mistakes.push({
           questionId: qId,
           selectedOption: ans.selected,
-          errorReason: q.defaultErrorReason || "概念混淆",
-          customNote: "",
-          reviewStatus: "unmastered" // default ☑ 未懂
+          isLuckyGuess: lucky,
+          timeSpentSeconds: ans.timeSpentSeconds || 0,
+          errorReason: lucky ? "靠運氣答對・概念未穩" : q.defaultErrorReason || "概念混淆",
+          customNote: lucky ? "【🚩 作答時點亮了靠撞/猶豫標記，雖蒙對但概念未穩，強制收錄覆盤】" : "",
+          reviewStatus: "unmastered"
         });
+        if (session.mode !== "srs") {
+          scheduleSrsForQuestion(qId, "unmastered", 1 * DAY_MS);
+        }
       }
     });
 
@@ -870,6 +1275,7 @@ ${unitListDesc}
     const today = formatDate();
     const nbId = `nb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
+    // Save notebook for all standard/custom/traps50/drill sets (for SRS session, only create notebook if user still missed any, or record summary)
     const notebook = {
       id: nbId,
       mode: session.mode,
@@ -884,23 +1290,23 @@ ${unitListDesc}
       mistakes: mistakes
     };
 
-    state.notebooks.unshift(notebook);
+    if (session.mode !== "srs" || !isPerfect) {
+      state.notebooks.unshift(notebook);
+    }
     session.lastCreatedNotebookId = nbId;
+    session.lastSummarySnapshot = notebook;
 
     let justGeneratedReport = null;
 
     if (session.mode === "custom") {
       state.customSetCounter = (state.customSetCounter || 1) + 1;
     } else if (session.mode === "cycle") {
-      // Advance cycle progress
       const finishedSetIdx = state.currentSetIndex;
       if (finishedSetIdx === SETS_PER_CYCLE - 1) {
-        // Completed 5th Set of the Cycle! Generate 5-Set (100 Q) Diagnostic Report
         justGeneratedReport = buildDiagnosticReport(state.cycleNumber);
         state.diagnosticReports.unshift(justGeneratedReport);
         session.lastGeneratedReportId = justGeneratedReport.id;
 
-        // Prepare next cycle
         state.cycleNumber += 1;
         state.currentSetIndex = 0;
         state.cycleUnitQuotas = generateCycleUnitQuotas();
@@ -918,31 +1324,60 @@ ${unitListDesc}
 
     if (isPerfect) {
       spawnConfetti();
-      showToast(`🏆 滿分通關！已頒發 Set #${notebook.setNumber} 全對滿分勳章！`);
+      showToast(`🏆 零失誤零猶豫通關！`);
     } else {
-      showToast(`📒 已生成錯題簿（收錄 ${mistakes.length} 題四宮格錯題）`);
+      showToast(`📒 已封裝錯題簿（收錄 ${mistakes.length} 題，已自動排入 SRS 遺忘曲線複習）`);
     }
 
     if (justGeneratedReport) {
-      setTimeout(() => {
-        openDiagnosticModal(justGeneratedReport);
-      }, 450);
+      setTimeout(() => openDiagnosticModal(justGeneratedReport), 450);
     }
   }
 
   function renderSetSummary() {
     const session = state.activeSession;
     const summaryStage = document.getElementById("set-summary-stage");
-    const nb = state.notebooks.find((n) => n.id === session.lastCreatedNotebookId);
+    const nb =
+      state.notebooks.find((n) => n.id === session.lastCreatedNotebookId) || session.lastSummarySnapshot;
     if (!nb) return;
 
     const acc = Math.round((nb.correctCount / nb.totalCount) * 100);
     const titleLabel =
       nb.mode === "drill"
         ? `弱項加練完成：${nb.drillUnitName}`
+        : nb.mode === "srs"
+        ? `📅 SRS 到期錯題清零特訓完成！`
+        : nb.mode === "traps50"
+        ? `🔥 50 大高頻陷阱衝刺完成！`
         : nb.mode === "custom"
         ? `專項特訓 Set #${nb.setNumber} 結算完成！`
         : `Set #${nb.setNumber} 結算完成！`;
+
+    // Pace & Hidden Loss Risk (>110s correct answers) calculation
+    let totalSec = 0;
+    const overtimeCorrectItems = [];
+    const heatmapCellsHtml = session.questionIds
+      .map((qId, i) => {
+        const ans = session.answers[qId] || {};
+        const sec = ans.timeSpentSeconds || 0;
+        totalSec += sec;
+        const q = getQuestionById(qId);
+        let cellCls = "wrong-cell";
+        if (ans.isCorrect) {
+          if (sec > HIDDEN_RISK_SEC) {
+            cellCls = "slow-ok";
+            if (q) overtimeCorrectItems.push({ index: i + 1, q, sec });
+          } else if (sec > TARGET_PACE_SEC) {
+            cellCls = "warn-ok";
+          } else {
+            cellCls = "fast-ok";
+          }
+        }
+        return `<div class="pace-cell ${cellCls}" title="第 ${i + 1} 題：${sec} 秒">Q${i + 1}<br>${sec}s</div>`;
+      })
+      .join("");
+
+    const avgSec = session.questionIds.length > 0 ? Math.round(totalSec / session.questionIds.length) : 0;
 
     summaryStage.innerHTML = `
       <div class="summary-card">
@@ -951,31 +1386,60 @@ ${unitListDesc}
         <p class="summary-sub">
           ${
             nb.isPerfect
-              ? "20 題全對！已獲頒「Set 全對滿分勳章」，實力直逼 HKDSE 5**！"
-              : `本冊錯題已自動打包為獨立四宮格錯題簿（共 ${nb.mistakes.length} 題），隨時可匯出 Goodnotes PDF。`
+              ? "全卷全對且無任何靠撞猶豫！實力直逼 HKDSE 5**！"
+              : `本卷錯題（含「🚩 靠撞」題目）共 ${nb.mistakes.length} 題已打包為四宮格錯題簿，並已排入 SRS 遺忘曲線重溫隊列。`
           }
         </p>
 
         <div class="summary-metrics">
           <div class="metric-box">
             <div class="metric-val green">${nb.correctCount} / ${nb.totalCount}</div>
-            <div class="metric-lbl">答對題數</div>
+            <div class="metric-lbl">答對題數（${acc}%）</div>
           </div>
           <div class="metric-box">
-            <div class="metric-val">${acc}%</div>
-            <div class="metric-lbl">本卷正確率</div>
+            <div class="metric-val" style="color:${avgSec > TARGET_PACE_SEC ? "var(--coral)" : "var(--primary)"};">${avgSec} 秒/題</div>
+            <div class="metric-lbl">平均耗時（DSE 標準 ≤80s）</div>
           </div>
           <div class="metric-box">
             <div class="metric-val red">${nb.mistakes.length} 題</div>
-            <div class="metric-lbl">收錄錯題</div>
+            <div class="metric-lbl">收錄錯題 / 靠撞題</div>
           </div>
+        </div>
+
+        <!-- Module 1: Pace Heatmap & Hidden Loss Analysis -->
+        <div class="pace-analysis-box">
+          <h3>
+            <span>⏱️ 作答節奏熱力圖與隱形失分分析</span>
+            <span style="font-size:0.8rem; color:var(--ink-muted);">總耗時 ${formatMMSS(totalSec)}</span>
+          </h3>
+          <div class="pace-heatmap-grid">${heatmapCellsHtml}</div>
+          ${
+            overtimeCorrectItems.length === 0
+              ? `<div style="font-size:0.85rem; color:var(--emerald); font-weight:700;">✅ 節奏理想！本卷沒有「答對但耗時超過 110 秒」的隱形失分風險題。</div>`
+              : `
+                <div class="overtime-risk-list">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                    <strong style="color:#c2410c;">⚠️ 偵測到 ${overtimeCorrectItems.length} 題「隱形失分風險題」（雖答對但耗時 &gt; 110 秒）：</strong>
+                    <button type="button" class="btn-danger btn-sm" id="btn-add-overtime-srs">📥 一鍵將超時題目加入重練清單</button>
+                  </div>
+                  ${overtimeCorrectItems
+                    .map(
+                      (it) =>
+                        `<div class="overtime-risk-item">• 第 ${it.index} 題（耗時 <strong>${it.sec} 秒</strong>｜${escapeHtml(
+                          it.q.unit
+                        )}）：${escapeHtml(it.q.question.slice(0, 48))}...</div>`
+                    )
+                    .join("")}
+                </div>
+              `
+          }
         </div>
 
         <div class="summary-actions">
           ${
-            !nb.isPerfect
+            !nb.isPerfect && state.notebooks.some((x) => x.id === nb.id)
               ? `<button class="btn-primary" id="btn-open-new-nb">📒 打開本 Set 四宮格錯題簿</button>`
-              : `<button class="btn-secondary" id="btn-goto-shelf">🏆 前往錯題簿書架查看勳章</button>`
+              : `<button class="btn-secondary" id="btn-goto-shelf">🏆 前往錯題簿書架</button>`
           }
           ${
             session.lastGeneratedReportId
@@ -987,12 +1451,32 @@ ${unitListDesc}
               ? `<button class="btn-success" id="btn-continue-custom-set">🔁 繼續專項特訓 Set #${state.customSetCounter}（鎖定 ${nb.customUnitIds.length} 個課題）</button>`
               : ""
           }
+          ${
+            nb.mode === "traps50"
+              ? `<button class="btn-sprint-fire" id="btn-continue-traps50">🔥 再刷一輪 50 大高頻陷阱題</button>`
+              : ""
+          }
           <button class="btn-secondary" id="btn-start-next-set">
-            ▶ 開始下一份大循環 Set #${state.globalSetCounter}（第 ${state.currentSetIndex + 1}/5 Set）
+            ▶ 開始大循環 Set #${state.globalSetCounter}（第 ${state.currentSetIndex + 1}/5 Set）
           </button>
         </div>
       </div>
     `;
+
+    const overtimeBtn = document.getElementById("btn-add-overtime-srs");
+    if (overtimeBtn) {
+      overtimeBtn.addEventListener("click", () => {
+        overtimeCorrectItems.forEach((it) => {
+          scheduleSrsForQuestion(it.q.id, "partial", 0); // Due immediately!
+          state.srsQueue[it.q.id].streak = 0;
+        });
+        saveState();
+        updateChrome();
+        overtimeBtn.disabled = true;
+        overtimeBtn.textContent = "✅ 已加入今日到期重練清單";
+        showToast(`📥 已將 ${overtimeCorrectItems.length} 題超時題目加入上方「今日到期必清錯題」清單！`);
+      });
+    }
 
     const openNbBtn = document.getElementById("btn-open-new-nb");
     if (openNbBtn) {
@@ -1024,6 +1508,11 @@ ${unitListDesc}
       contCustomBtn.addEventListener("click", () => startCustomTopicSet(nb.customUnitIds));
     }
 
+    const contTrapsBtn = document.getElementById("btn-continue-traps50");
+    if (contTrapsBtn) {
+      contTrapsBtn.addEventListener("click", () => startTop50HighTrapSprint());
+    }
+
     const nextSetBtn = document.getElementById("btn-start-next-set");
     if (nextSetBtn) {
       nextSetBtn.addEventListener("click", () => {
@@ -1033,6 +1522,7 @@ ${unitListDesc}
     }
   }
 
+  // ==================== SESSION LAUNCHERS ====================
   async function startNextCycleSet() {
     if (!Array.isArray(state.cycleUnitQuotas) || state.cycleUnitQuotas.length !== 5) {
       state.cycleUnitQuotas = generateCycleUnitQuotas();
@@ -1041,7 +1531,6 @@ ${unitListDesc}
     const useAi = engineConfig.mode === "ai_gemini" && Boolean((engineConfig.geminiApiKey || "").trim());
 
     let newSetIds = [];
-
     if (useAi) {
       isGeneratingAiSet = true;
       switchView("quiz");
@@ -1062,16 +1551,19 @@ ${unitListDesc}
       state.seenStaticIds = Array.from(seenSet);
     }
 
+    currentTrackQId = null;
     state.cycleSets[state.currentSetIndex] = newSetIds.slice();
     state.activeSession = {
       mode: "cycle",
       setNumber: state.globalSetCounter,
       cycleNumber: state.cycleNumber,
+      customUnitIds: null,
       drillUnitId: null,
       drillUnitName: null,
       questionIds: newSetIds.slice(),
       currentIndex: 0,
       answers: {},
+      flagged: {},
       completed: false
     };
     saveState();
@@ -1079,10 +1571,6 @@ ${unitListDesc}
     switchView("quiz");
   }
 
-  /**
-   * Topic-Locked Infinite Special Training Mode (20 questions strictly locked to selectedUnitIds)
-   * Supports both Engine 1 (Offline Hybrid Infinite) and Engine 2 (Gemini AI Cloud + Seamless Fallback).
-   */
   async function startCustomTopicSet(selectedIds) {
     const validIds = Array.from(new Set((selectedIds || []).map(Number))).filter((id) => UNIT_MAP.has(id));
     if (validIds.length === 0) {
@@ -1090,11 +1578,8 @@ ${unitListDesc}
       return;
     }
 
-    // Build 20-slot unit quota strictly from selectedIds (balanced round-robin, then shuffled)
     const unitQuotaList = [];
-    for (let i = 0; i < SET_SIZE; i++) {
-      unitQuotaList.push(validIds[i % validIds.length]);
-    }
+    for (let i = 0; i < SET_SIZE; i++) unitQuotaList.push(validIds[i % validIds.length]);
     const shuffledQuota = shuffle(unitQuotaList);
 
     const useAi = engineConfig.mode === "ai_gemini" && Boolean((engineConfig.geminiApiKey || "").trim());
@@ -1120,6 +1605,7 @@ ${unitListDesc}
       state.seenStaticIds = Array.from(seenSet);
     }
 
+    currentTrackQId = null;
     state.activeSession = {
       mode: "custom",
       setNumber: state.customSetCounter || 1,
@@ -1130,6 +1616,7 @@ ${unitListDesc}
       questionIds: newSetIds.slice(),
       currentIndex: 0,
       answers: {},
+      flagged: {},
       completed: false
     };
     saveState();
@@ -1138,10 +1625,82 @@ ${unitListDesc}
     showToast(`🎯 已啟動專項特訓 Set #${state.activeSession.setNumber}（嚴格鎖定 ${validIds.length} 個課題）`);
   }
 
+  function startTop50HighTrapSprint() {
+    // Score questions by 5-star difficulty + presence of killer HKEAA trap keywords
+    const scored = QUESTIONS.map((q) => {
+      const text = `${q.question} ${(q.examKeywords || []).join(" ")} ${q.pitfallTip || ""}`;
+      let score = (q.difficulty === 5 ? 10 : 4) + (q.sourceType === "HKDSE" ? 4 : q.sourceType === "HKCEE" ? 3 : 2);
+      HIGH_TRAP_KEYWORDS.forEach((kw) => {
+        if (text.includes(kw)) score += 3;
+      });
+      return { id: q.id, score };
+    }).sort((a, b) => b.score - a.score);
+
+    const top50Pool = scored.slice(0, Math.max(50, SET_SIZE)).map((x) => x.id);
+    const sprint20 = shuffle(top50Pool).slice(0, SET_SIZE);
+
+    currentTrackQId = null;
+    state.activeSession = {
+      mode: "traps50",
+      setNumber: state.globalSetCounter,
+      cycleNumber: state.cycleNumber,
+      customUnitIds: null,
+      drillUnitId: null,
+      drillUnitName: "考前必刷 50 大高頻陷阱",
+      questionIds: sprint20,
+      currentIndex: 0,
+      answers: {},
+      flagged: {},
+      completed: false
+    };
+    saveState();
+    updateChrome();
+    switchView("quiz");
+    showToast("🔥 已啟動「全港得分率最低 50 大高頻陷阱題」考前衝刺（本輪精選 20 題）！");
+  }
+
+  function startTargetedUnitDrill(unitId) {
+    const unitObj = UNIT_MAP.get(unitId);
+    if (!unitObj) return;
+
+    const unitStaticIds = shuffle(QUESTIONS.filter((q) => q.unitId === unitId).map((q) => q.id)).slice(0, 7);
+    const dynIds = [];
+    if (typeof window.generateDynamicQuestion === "function") {
+      for (let i = 0; i < 3; i++) {
+        const dq = window.generateDynamicQuestion(unitId);
+        state.customQuestions[dq.id] = dq;
+        dynIds.push(dq.id);
+      }
+    }
+    const drillIds = shuffle(unitStaticIds.concat(dynIds)).slice(0, 10);
+    while (drillIds.length < 10) {
+      const fallback = QUESTIONS.find((q) => q.unitId === unitId && !drillIds.includes(q.id)) || QUESTIONS[0];
+      drillIds.push(fallback.id);
+    }
+
+    currentTrackQId = null;
+    state.activeSession = {
+      mode: "drill",
+      setNumber: state.globalSetCounter,
+      cycleNumber: state.cycleNumber,
+      customUnitIds: null,
+      drillUnitId: unitId,
+      drillUnitName: unitObj.name,
+      questionIds: drillIds,
+      currentIndex: 0,
+      answers: {},
+      flagged: {},
+      completed: false
+    };
+    saveState();
+    closeDiagnosticModal();
+    switchView("quiz");
+    showToast(`⚡ 已啟動「${unitObj.name}」10 題弱項精準加練！`);
+  }
+
   // ==================== MICRO / MACRO TOPIC FILTER UI ====================
   function getUnitHistoricalBadge(unitId) {
     const rec = state.unitHistory && state.unitHistory[unitId];
-    // Also check if unit has any unmastered mistake in notebooks
     const hasUnmastered = state.notebooks.some((nb) =>
       nb.mistakes.some((m) => {
         const q = getQuestionById(m.questionId);
@@ -1152,12 +1711,8 @@ ${unitListDesc}
       return { dot: "⚪", text: "未作答", cls: "", isWeak: hasUnmastered };
     }
     const pct = Math.round((rec.correct / rec.total) * 100);
-    if (pct < 60) {
-      return { dot: "🔴", text: `${pct}%`, cls: "stat-red", isWeak: true };
-    }
-    if (pct < 85) {
-      return { dot: "🟡", text: `${pct}%`, cls: "stat-yellow", isWeak: hasUnmastered };
-    }
+    if (pct < 60) return { dot: "🔴", text: `${pct}%`, cls: "stat-red", isWeak: true };
+    if (pct < 85) return { dot: "🟡", text: `${pct}%`, cls: "stat-yellow", isWeak: hasUnmastered };
     return { dot: "🟢", text: `${pct}%`, cls: "stat-green", isWeak: hasUnmastered };
   }
 
@@ -1238,41 +1793,452 @@ ${unitListDesc}
     renderGroup(MACRO_UNIT_IDS, macroEl);
   }
 
-  function startTargetedUnitDrill(unitId) {
-    const unitObj = UNIT_MAP.get(unitId);
-    if (!unitObj) return;
+  // ==================== MODULE 3: 5** CHEAT SHEET DRAWER ====================
+  function openCheatSheetDrawer() {
+    const drawer = document.getElementById("cheatsheet-drawer");
+    const backdrop = document.getElementById("cheatsheet-backdrop");
+    if (!drawer || !backdrop) return;
+    drawer.hidden = false;
+    backdrop.hidden = false;
+    renderCheatSheetDrawerBody();
+  }
 
-    // Pull 6 static questions of this unit + 4 fresh dynamic parametric questions of this unit = 10-question targeted drill
-    const unitStaticIds = shuffle(QUESTIONS.filter((q) => q.unitId === unitId).map((q) => q.id)).slice(0, 6);
-    const dynIds = [];
-    if (typeof window.generateDynamicQuestion === "function") {
-      for (let i = 0; i < 4; i++) {
-        const dq = window.generateDynamicQuestion(unitId);
-        state.customQuestions[dq.id] = dq;
-        dynIds.push(dq.id);
+  function closeCheatSheetDrawer() {
+    const drawer = document.getElementById("cheatsheet-drawer");
+    const backdrop = document.getElementById("cheatsheet-backdrop");
+    if (drawer) drawer.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+  }
+
+  function renderCheatSheetDrawerBody() {
+    const body = document.getElementById("cheatsheet-body");
+    if (!body) return;
+
+    document.querySelectorAll("#cheatsheet-tabs .drawer-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.csTab === activeCheatTab);
+    });
+
+    const cs = window.ECON_CHEATSHEET || {};
+    if (activeCheatTab === "mnemonics") {
+      body.innerHTML = `
+        <p style="margin:0 0 12px; font-size:0.83rem; color:var(--ink-secondary);">
+          勾選你覺得好記嘅口訣（<code>☐ 收入我的口訣小筆記</code>），即可收錄入「🧠 口訣小筆記」頁面隨時列印成考前小抄！
+        </p>
+        ${MNEMONICS.map((m) => {
+          const uName = UNIT_MAP.get(m.unitId)?.name || `單元 ${m.unitId}`;
+          const saved = isMnemonicSaved(m.id);
+          return `
+            <div class="cs-card">
+              <div style="font-size:0.74rem; color:var(--ink-muted); font-weight:700;">${escapeHtml(uName)}</div>
+              <h4>${escapeHtml(m.title)}</h4>
+              <div class="mn-chant" style="margin-bottom:8px;">${escapeHtml(m.chant)}</div>
+              <div style="font-size:0.82rem; color:var(--ink-secondary); margin-bottom:10px;">${escapeHtml(m.breakdown)}</div>
+              <button type="button" class="optin-mn-check-btn ${saved ? "saved" : ""}" data-optin-mn="${escapeHtml(m.id)}">
+                ${saved ? "☑ 已收入口訣小筆記" : "☐ 收入我的口訣小筆記"}
+              </button>
+            </div>
+          `;
+        }).join("")}
+      `;
+      bindOptInMnemonicButtons(body);
+      return;
+    }
+
+    const sec = activeCheatTab === "macro" ? cs.macro : cs.micro;
+    if (!sec) return;
+
+    body.innerHTML = `
+      <h4 style="margin:0 0 10px; font-size:0.9rem; color:var(--ink);">📐 必背核心公式</h4>
+      ${(sec.formulas || [])
+        .map((f) => {
+          const mn = f.mnemonicId ? MN_MAP.get(f.mnemonicId) : null;
+          return `
+          <div class="cs-card">
+            <h4>${escapeHtml(f.name)}</h4>
+            <div class="cs-formula-code">${escapeHtml(f.formula)}</div>
+            <div style="font-size:0.82rem; color:var(--ink-secondary);">${escapeHtml(f.note)}</div>
+            ${renderOptInMnemonicHTML(mn)}
+          </div>
+        `;
+        })
+        .join("")}
+
+      <h4 style="margin:18px 0 10px; font-size:0.9rem; color:var(--ink);">📈 標準圖表變動與 DWL 速查</h4>
+      ${(sec.diagrams || [])
+        .map((d) => {
+          const mn = d.mnemonicId ? MN_MAP.get(d.mnemonicId) : null;
+          return `
+          <div class="cs-card">
+            <h4>${escapeHtml(d.title)}</h4>
+            <ul style="margin:0; padding-left:18px; font-size:0.83rem; color:var(--ink-secondary); line-height:1.55;">
+              ${(d.rules || []).map((r) => `<li style="margin-bottom:4px;">${escapeHtml(r)}</li>`).join("")}
+            </ul>
+            ${renderOptInMnemonicHTML(mn)}
+          </div>
+        `;
+        })
+        .join("")}
+
+      <h4 style="margin:18px 0 10px; font-size:0.9rem; color:var(--ink);">⚠️ 考評局經典字眼陷阱對照</h4>
+      <div class="cs-card">
+        ${(sec.traps || [])
+          .map(
+            (t) => `
+          <div class="cs-trap-pair">
+            <div style="color:var(--coral); font-weight:700;">❌ 誤區：${escapeHtml(t.wrong)}</div>
+            <div style="color:var(--emerald); font-weight:700; margin-top:3px;">✅ 正解：${escapeHtml(t.right)}</div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+
+    bindOptInMnemonicButtons(body);
+  }
+
+  // ==================== MODULE 4: PHOTO SNAP 3-SECTION DIAGNOSIS ====================
+  function compressImageFileToDataUrl(file, maxDim = 1024, quality = 0.8) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("讀取圖片失敗"));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("載入圖片格式失敗"));
+        img.onload = () => {
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", quality));
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderSnapCardHTML(rec, isHistory = true) {
+    const mnObj = rec.mnemonicId
+      ? (state.customMnemonics || []).find((c) => c.id === rec.mnemonicId) || {
+          id: rec.mnemonicId,
+          title: rec.mnemonicTitle || "影題速記口訣",
+          chant: rec.mnemonicChant || ""
+        }
+      : null;
+
+    return `
+      <article class="snap-diag-card" data-snap-id="${escapeHtml(rec.id)}">
+        <div class="snap-card-top">
+          <div class="snap-thumb-row">
+            ${
+              rec.imageDataUrl
+                ? `<img class="snap-thumb" src="${escapeHtml(rec.imageDataUrl)}" alt="實體卷題目縮圖" data-snap-zoom="${escapeHtml(rec.id)}" />`
+                : ""
+            }
+            <div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:4px;">
+                <span class="badge badge-unit">${escapeHtml(rec.unitName || "HKDSE Economics")}</span>
+                <span style="font-size:0.8rem; color:var(--ink-muted); font-weight:700;">${escapeHtml(rec.date)}</span>
+              </div>
+              <div style="font-size:0.9rem; font-weight:800; color:var(--ink);">
+                ${rec.myAns ? `我當時選：<span style="color:var(--coral);">${escapeHtml(rec.myAns)}</span> ｜ ` : ""}
+                正確答案：<span style="color:var(--emerald);">${escapeHtml(rec.correctAns || "見推論")}</span>
+              </div>
+              ${
+                rec.questionSummary
+                  ? `<div style="font-size:0.82rem; color:var(--ink-secondary); margin-top:4px;">題目摘要：${escapeHtml(rec.questionSummary)}</div>`
+                  : ""
+              }
+            </div>
+          </div>
+          ${
+            isHistory
+              ? `<button type="button" class="btn-ghost btn-sm no-print btn-del-snap" data-del-snap="${escapeHtml(rec.id)}">🗑️ 刪除</button>`
+              : ""
+          }
+        </div>
+
+        <div class="snap-blocks-vertical">
+          <div class="snap-v-block snap-v-wrong">
+            <h4>1. ❌ 點解會錯（盲點直擊）</h4>
+            <div>${escapeHtml(rec.whyWrong)}</div>
+          </div>
+
+          <div class="snap-v-block snap-v-right">
+            <h4>2. ✅ 實際係點（5** 正確推論）</h4>
+            <div style="white-space:pre-line;">${escapeHtml(rec.howCorrect)}</div>
+          </div>
+
+          <div class="snap-v-block snap-v-tip">
+            <h4>3. 💡 易記口訣（自由勾選收入小筆記）</h4>
+            <div><strong>${escapeHtml(rec.mnemonicTitle || "秒記口訣")}：</strong>${escapeHtml(rec.mnemonicChant)}</div>
+            ${mnObj ? renderOptInMnemonicHTML(mnObj) : ""}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderSnapView() {
+    const apiBar = document.getElementById("snap-api-bar");
+    if (apiBar) {
+      apiBar.hidden = Boolean((engineConfig.geminiApiKey || "").trim());
+    }
+
+    const countEl = document.getElementById("snap-history-count");
+    const listEl = document.getElementById("snap-history-list");
+    const records = state.snapRecords || [];
+    if (countEl) countEl.textContent = String(records.length);
+    if (!listEl) return;
+
+    if (records.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">📸</div>
+          <h3>尚無影題筆記紀錄</h3>
+          <p>拍下紙本 Past Paper 唔識或做錯嘅 MC 題（或貼上題目文字），AI 即時為你生成極簡直式三段診斷卡！</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = records.map((r) => renderSnapCardHTML(r, true)).join("");
+    bindOptInMnemonicButtons(listEl);
+
+    listEl.querySelectorAll("[data-snap-zoom]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const rec = records.find((r) => r.id === img.dataset.snapZoom);
+        if (rec && rec.imageDataUrl) {
+          openDiagramLightbox(`<img src="${escapeHtml(rec.imageDataUrl)}" alt="實體卷原圖" />`);
+        }
+      });
+    });
+
+    listEl.querySelectorAll("[data-del-snap]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.snapRecords = (state.snapRecords || []).filter((r) => r.id !== btn.dataset.delSnap);
+        saveState();
+        renderSnapView();
+        showToast("已刪除該筆影題紀錄");
+      });
+    });
+  }
+
+  async function runPhotoSnapDiagnosis() {
+    const apiKey = (engineConfig.geminiApiKey || "").trim();
+    if (!apiKey) {
+      const apiBar = document.getElementById("snap-api-bar");
+      if (apiBar) apiBar.hidden = false;
+      showToast("🔑 請先在上方貼上免費 Google Gemini API Key 以啟用影題即析！");
+      return;
+    }
+
+    const qText = (document.getElementById("input-snap-text")?.value || "").trim();
+    const myAns = document.getElementById("select-snap-my-ans")?.value || "";
+    const corrAns = document.getElementById("select-snap-correct-ans")?.value || "";
+
+    if (!pendingSnapImageDataUrl && !qText) {
+      showToast("⚠️ 請先拍照／上傳題目截圖，或貼上題目文字！");
+      return;
+    }
+
+    const liveBox = document.getElementById("snap-live-result");
+    const runBtn = document.getElementById("btn-run-snap");
+    if (runBtn) runBtn.disabled = true;
+    if (liveBox) {
+      liveBox.innerHTML = `
+        <div class="ai-loading-card" style="padding:28px 20px; margin-bottom:18px;">
+          <div class="ai-spinner"></div>
+          <h4 style="margin:0;">📸 正在掃描題目並生成 5** 直式三段診斷...</h4>
+        </div>
+      `;
+    }
+
+    try {
+      const parts = [];
+      if (pendingSnapImageDataUrl) {
+        const commaIdx = pendingSnapImageDataUrl.indexOf(",");
+        const mimeMatch = pendingSnapImageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+        parts.push({
+          inlineData: {
+            mimeType: mimeMatch ? mimeMatch[1] : "image/jpeg",
+            data: pendingSnapImageDataUrl.slice(commaIdx + 1)
+          }
+        });
       }
+
+      parts.push({
+        text: `你係香港 HKDSE 經濟科 5** 首席導師。請分析呢道經濟科 MC 題目。
+${qText ? `學生補充題目文字／疑問：${qText}` : ""}
+學生當時選的答案：${myAns || "未選／唔識"}
+已知正確答案：${corrAns || "請你根據經濟學原理精準判斷唯一正確答案 A/B/C/D"}
+
+請用最直接、精簡、貼地嘅繁體中文（廣東話白話夾考評標準字眼），只回傳一個合法 JSON 物件：
+{
+  "unitId": 1至12的單元編號,
+  "unitName": "單元名稱（例如 單元 08：國民收入會計）",
+  "questionSummary": "一句 35 字內題目核心摘要",
+  "correctAns": "A 或 B 或 C 或 D",
+  "whyWrong": "一針見血指出學生點解選錯（或呢題最易中伏嘅思維盲點與字眼陷阱，約 50-90 字）",
+  "howCorrect": "分點 (1) (2) 列出最精簡清晰嘅 5** 正確推論步驟與關鍵公式/圖表方向",
+  "mnemonicTitle": "簡短口訣標題（6-14 字）",
+  "mnemonicChant": "一句順口溜易記避坑口訣"
+}`
+      });
+
+      const model = engineConfig.geminiModel || "gemini-2.5-flash";
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: { temperature: 0.35, responseMimeType: "application/json" }
+        })
+      });
+
+      if (!resp.ok) throw new Error(`Gemini API HTTP ${resp.status}`);
+      const data = await resp.json();
+      const rawTxt = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const parsed = JSON.parse(rawTxt.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
+
+      const mnId = `CUST-SNAP-${Date.now().toString(36)}`;
+      // Register as opt-in candidate in customMnemonics with saved: false by default!
+      if (!state.customMnemonics) state.customMnemonics = [];
+      state.customMnemonics.unshift({
+        id: mnId,
+        unitId: UNIT_MAP.has(Number(parsed.unitId)) ? Number(parsed.unitId) : 1,
+        title: String(parsed.mnemonicTitle || "影題速記口訣"),
+        chant: String(parsed.mnemonicChant || ""),
+        breakdown: String(parsed.questionSummary || ""),
+        saved: false // Strictly Opt-in! Only appears in 我的口訣小筆記 if user checks ☐!
+      });
+
+      const snapRec = {
+        id: `snap_${Date.now()}`,
+        date: formatDate(),
+        imageDataUrl: pendingSnapImageDataUrl,
+        myAns: myAns,
+        correctAns: corrAns || parsed.correctAns || "",
+        unitName: parsed.unitName || "HKDSE Economics",
+        questionSummary: parsed.questionSummary || qText.slice(0, 45),
+        whyWrong: parsed.whyWrong || "請留意題目限制條件與概念定義。",
+        howCorrect: parsed.howCorrect || "",
+        mnemonicId: mnId,
+        mnemonicTitle: parsed.mnemonicTitle || "速記口訣",
+        mnemonicChant: parsed.mnemonicChant || ""
+      };
+
+      if (!state.snapRecords) state.snapRecords = [];
+      state.snapRecords.unshift(snapRec);
+      saveState();
+
+      if (liveBox) {
+        liveBox.innerHTML = `<div style="margin-bottom:20px;">${renderSnapCardHTML(snapRec, false)}</div>`;
+        bindOptInMnemonicButtons(liveBox);
+      }
+      renderSnapView();
+      showToast("✅ 已完成三段式診斷並自動保存至下方影題筆記紀錄！");
+    } catch (err) {
+      if (liveBox) liveBox.innerHTML = "";
+      showToast(`❌ 影題解析失敗（${err.message}），請檢查網絡或 Gemini API Key`);
+    } finally {
+      if (runBtn) runBtn.disabled = false;
     }
-    const drillIds = shuffle(unitStaticIds.concat(dynIds));
-    while (drillIds.length < 10) {
-      const fallback = QUESTIONS.find((q) => q.unitId === unitId && !drillIds.includes(q.id)) || QUESTIONS[0];
-      drillIds.push(fallback.id);
+  }
+
+  // ==================== MODULE 6: MNEMONICS TREASURY & POCKET NOTES ====================
+  function renderMnemonicsView() {
+    const unitSel = document.getElementById("custom-mn-unit");
+    if (unitSel && unitSel.options.length === 0) {
+      unitSel.innerHTML = UNITS.map((u) => `<option value="${u.id}">${escapeHtml(u.name)}</option>`).join("");
     }
 
-    state.activeSession = {
-      mode: "drill",
-      setNumber: state.globalSetCounter,
-      cycleNumber: state.cycleNumber,
-      drillUnitId: unitId,
-      drillUnitName: unitObj.name,
-      questionIds: drillIds,
-      currentIndex: 0,
-      answers: {},
-      completed: false
-    };
-    saveState();
-    closeDiagnosticModal();
-    switchView("quiz");
-    showToast(`⚡ 已啟動「${unitObj.name}」10 題弱項精準加練（含動態運算新題）！`);
+    const savedTotal = getSavedMnemonicsTotalCount();
+    const tabCountEl = document.getElementById("mn-saved-tab-count");
+    if (tabCountEl) tabCountEl.textContent = String(savedTotal);
+
+    document.querySelectorAll(".mn-subtab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mnTab === activeMnemonicSubtab);
+    });
+
+    const container = document.getElementById("mnemonics-list-container");
+    if (!container) return;
+
+    if (activeMnemonicSubtab === "saved") {
+      const savedBuiltIns = MNEMONICS.filter((m) => (state.savedMnemonicIds || []).includes(m.id));
+      const savedCustoms = (state.customMnemonics || []).filter((c) => c.saved !== false);
+      const allSaved = savedCustoms.concat(savedBuiltIns);
+
+      if (allSaved.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state">
+            <div class="empty-icon">📒</div>
+            <h3>你的口訣小筆記目前是空白的（非強制自由收錄）</h3>
+            <p>你可以切換到右側「💎 DSE 經濟易記口訣寶庫」、打開右上角「💡 5** 錦囊」或在刷題詳解中，主動勾選 <code>☐ 收入我的口訣小筆記</code>，亦可點擊上方「➕ 自創口訣」！</p>
+            <button type="button" class="btn-primary" id="btn-goto-treasury" style="margin-top:10px;">瀏覽 12 單元易記口訣寶庫 →</button>
+          </div>
+        `;
+        const goBtn = document.getElementById("btn-goto-treasury");
+        if (goBtn) {
+          goBtn.addEventListener("click", () => {
+            activeMnemonicSubtab = "treasury";
+            renderMnemonicsView();
+          });
+        }
+        return;
+      }
+
+      container.innerHTML = allSaved.map((m) => renderMnemonicCardItemHTML(m, true)).join("");
+    } else {
+      container.innerHTML = MNEMONICS.map((m) => renderMnemonicCardItemHTML(m, false)).join("");
+    }
+
+    bindOptInMnemonicButtons(container, () => renderMnemonicsView());
+  }
+
+  function renderMnemonicCardItemHTML(m, inSavedTab) {
+    const uName = UNIT_MAP.get(m.unitId)?.name || `單元 ${m.unitId}`;
+    const saved = isMnemonicSaved(m.id);
+    return `
+      <article class="mn-card ${saved ? "is-saved" : ""}">
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+            <span class="badge badge-unit">${escapeHtml(uName)}</span>
+            ${m.id.startsWith("CUST-") ? `<span class="badge badge-source-AI">自創／影題口訣</span>` : ""}
+          </div>
+          <h3 style="margin:0 0 8px; font-size:1.02rem; color:var(--ink);">${escapeHtml(m.title)}</h3>
+          <div class="mn-chant">${escapeHtml(m.chant)}</div>
+          ${m.breakdown ? `<p class="mn-breakdown" style="margin:8px 0 0;">${escapeHtml(m.breakdown)}</p>` : ""}
+          ${m.example ? `<div class="mn-example" style="margin-top:8px;">📌 實例：${escapeHtml(m.example)}</div>` : ""}
+        </div>
+
+        <div class="no-print" style="display:flex; justify-content:flex-end; padding-top:8px; border-top:1px dashed var(--border);">
+          <button type="button" class="optin-mn-check-btn ${saved ? "saved" : ""}" data-optin-mn="${escapeHtml(m.id)}">
+            ${
+              saved
+                ? inSavedTab
+                  ? "☑ 已收錄（點擊移除）"
+                  : "☑ 已收入口訣小筆記"
+                : "☐ 收入我的口訣小筆記"
+            }
+          </button>
+        </div>
+      </article>
+    `;
   }
 
   // ==================== 5-SET DIAGNOSTIC ENGINE ====================
@@ -1280,9 +2246,7 @@ ${unitListDesc}
     const cycleNbs = state.notebooks.filter((n) => n.mode === "cycle" && n.cycleNumber === cycleNumber);
     const mistakeLookup = new Map();
     cycleNbs.forEach((nb) => {
-      nb.mistakes.forEach((m) => {
-        mistakeLookup.set(m.questionId, m);
-      });
+      nb.mistakes.forEach((m) => mistakeLookup.set(m.questionId, m));
     });
 
     let totalQuestions = 0;
@@ -1296,8 +2260,6 @@ ${unitListDesc}
       totalCorrect += correct;
 
       const accuracy = count > 0 ? Math.round((correct / count) * 100) : 0;
-
-      // Error reason frequency & review status check
       const reasonCounts = {};
       let unmasteredCount = 0;
       let partialCount = 0;
@@ -1312,27 +2274,15 @@ ${unitListDesc}
           else if (m.reviewStatus === "partial") partialCount += 1;
 
           const q = getQuestionById(qId);
-          if (q && q.examKeywords && q.examKeywords[0]) {
-            trapKeywords.push(q.examKeywords[0]);
-          }
+          if (q && q.examKeywords && q.examKeywords[0]) trapKeywords.push(q.examKeywords[0]);
         }
       });
 
-      const topReason =
-        Object.entries(reasonCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || "無明顯錯因";
+      const topReason = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || "無明顯錯因";
 
-      // Classify into 3 tiers per specification:
-      // Red: accuracy < 60% OR has unmastered mistakes
-      // Yellow: (accuracy 60% - 84% OR has partial mistakes) AND not Red
-      // Green: accuracy >= 85% AND no unresolved mistakes
       let tier = "green";
-      if (accuracy < 60 || unmasteredCount > 0) {
-        tier = "red";
-      } else if (accuracy < 85 || partialCount > 0) {
-        tier = "yellow";
-      } else {
-        tier = "green";
-      }
+      if (accuracy < 60 || unmasteredCount > 0) tier = "red";
+      else if (accuracy < 85 || partialCount > 0) tier = "yellow";
 
       return {
         unitId: u.id,
@@ -1349,7 +2299,6 @@ ${unitListDesc}
     });
 
     const overallAccuracy = totalQuestions > 0 ? Math.round((totalCorrect / totalQuestions) * 100) : 0;
-
     return {
       id: `rep_cycle_${cycleNumber}_${Date.now()}`,
       cycleNumber: cycleNumber,
@@ -1405,7 +2354,6 @@ ${unitListDesc}
         </div>
 
         <div class="diag-tiers">
-          <!-- RED TIER -->
           <div class="diag-tier tier-red">
             <h4 class="diag-tier-title">
               <span>🔴 唔熟悉嘅位置（正確率 &lt; 60% 或仍有「未懂」錯題）</span>
@@ -1439,7 +2387,6 @@ ${unitListDesc}
             }
           </div>
 
-          <!-- YELLOW TIER -->
           <div class="diag-tier tier-yellow">
             <h4 class="diag-tier-title">
               <span>🟡 可以進步嘅位置（正確率 60% – 84% 或標記「半懂」）</span>
@@ -1459,9 +2406,7 @@ ${unitListDesc}
                         </div>
                         <div class="diag-unit-detail">
                           易中陷阱點：${
-                            u.trapKeywords.length > 0
-                              ? escapeHtml(u.trapKeywords.join("、"))
-                              : "複合敘述題與字眼辨析"
+                            u.trapKeywords.length > 0 ? escapeHtml(u.trapKeywords.join("、")) : "複合敘述題與字眼辨析"
                           }。建議重溫該單元四宮格避坑口訣，再衝破 85% 門檻！
                         </div>
                       </div>
@@ -1472,7 +2417,6 @@ ${unitListDesc}
             }
           </div>
 
-          <!-- GREEN TIER -->
           <div class="diag-tier tier-green">
             <h4 class="diag-tier-title">
               <span>🟢 經已掌握嘅位置（正確率 ≥ 85% 且無未解決錯題）</span>
@@ -1517,10 +2461,7 @@ ${unitListDesc}
   function bindDrillButtons(container) {
     if (!container) return;
     container.querySelectorAll(".btn-drill-unit").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const unitId = Number(btn.dataset.unitId);
-        startTargetedUnitDrill(unitId);
-      });
+      btn.addEventListener("click", () => startTargetedUnitDrill(Number(btn.dataset.unitId)));
     });
   }
 
@@ -1529,7 +2470,6 @@ ${unitListDesc}
     const title = document.getElementById("modal-report-title");
     const body = document.getElementById("modal-report-body");
     if (!modal || !body) return;
-
     title.textContent = `第 ${report.cycleNumber} 輪 5-Set（${report.totalQuestions} 題）學習診斷報告`;
     body.innerHTML = renderDiagnosticReportHTML(report);
     modal.hidden = false;
@@ -1546,7 +2486,6 @@ ${unitListDesc}
     const overviewEl = document.getElementById("current-cycle-overview");
     const reportsEl = document.getElementById("reports-container");
 
-    // Current Cycle Live Coverage
     const coveredMap = new Map();
     Object.values(state.cycleAnswers).forEach((rec) => {
       if (!rec) return;
@@ -1574,7 +2513,6 @@ ${unitListDesc}
       </div>
     `;
 
-    // Archived Reports
     if (state.diagnosticReports.length === 0) {
       reportsEl.innerHTML = `
         <div class="empty-state">
@@ -1590,7 +2528,17 @@ ${unitListDesc}
     }
   }
 
-  // ==================== MISTAKE NOTEBOOKS VIEW ====================
+  // ==================== MISTAKE NOTEBOOKS VIEW (2x2 + HD DIAGRAMS + SRS) ====================
+  function getNotebookDisplayTitle(nb) {
+    if (nb.mode === "drill") return `弱項加練錯題簿（${nb.drillUnitName}）`;
+    if (nb.mode === "traps50") return nb.isPerfect ? `50 大高頻陷阱滿分勳章 🏆` : `50 大高頻陷阱衝刺錯題簿`;
+    if (nb.mode === "srs") return `SRS 到期重練未清錯題簿`;
+    if (nb.mode === "custom") {
+      return nb.isPerfect ? `專項特訓 Set #${nb.setNumber} 全對滿分勳章 🏆` : `專項特訓 Set #${nb.setNumber} 錯題簿`;
+    }
+    return nb.isPerfect ? `Set #${nb.setNumber} 全對滿分勳章 🏆` : `Set #${nb.setNumber} 錯題簿`;
+  }
+
   function renderNotebooksShelf() {
     document.getElementById("notebooks-shelf-view").hidden = false;
     document.getElementById("notebook-detail-view").hidden = true;
@@ -1607,7 +2555,7 @@ ${unitListDesc}
 
     statsEl.innerHTML = `
       <span class="stat-chip">📚 累計分冊：${totalBooks} 本</span>
-      <span class="stat-chip">📌 總錯題：${totalMistakes} 題</span>
+      <span class="stat-chip">📌 總收錄：${totalMistakes} 題</span>
       <span class="stat-chip" style="color:var(--emerald);">✅ 已掌握：${masteredCount} 題</span>
     `;
 
@@ -1616,7 +2564,7 @@ ${unitListDesc}
         <div class="empty-state">
           <div class="empty-icon">📒</div>
           <h3>書架暫時未有錯題簿</h3>
-          <p>完成目前 Set 的 20 道 MC 題後，系統會自動將答錯的題目封裝成專屬的四宮格錯題簿分冊！</p>
+          <p>完成目前 Set 的 20 道 MC 題後，系統會自動將答錯或點亮「🚩 靠撞」的題目封裝成專屬四宮格錯題簿分冊！</p>
           <button class="btn-primary" id="btn-empty-goto-quiz" style="margin-top:12px;">前往繼續刷題 →</button>
         </div>
       `;
@@ -1627,19 +2575,12 @@ ${unitListDesc}
 
     gridEl.innerHTML = state.notebooks
       .map((nb) => {
-        const title =
-          nb.mode === "drill"
-            ? `弱項加練錯題簿（${nb.drillUnitName}）`
-            : nb.mode === "custom"
-            ? nb.isPerfect
-              ? `專項特訓 Set #${nb.setNumber} 全對滿分勳章 🏆`
-              : `專項特訓 Set #${nb.setNumber} 錯題簿`
-            : nb.isPerfect
-            ? `Set #${nb.setNumber} 全對滿分勳章 🏆`
-            : `Set #${nb.setNumber} 錯題簿`;
+        const title = getNotebookDisplayTitle(nb);
         const subMetaLine =
           nb.mode === "custom" && Array.isArray(nb.customUnitIds)
             ? `${nb.date} ｜ 專項鎖定 ${nb.customUnitIds.length} 個課題`
+            : nb.mode === "traps50"
+            ? `${nb.date} ｜ 50 大高頻陷阱特訓`
             : `${nb.date} ｜ 第 ${nb.cycleNumber} 輪大循環`;
         const unmastered = nb.mistakes.filter((m) => m.reviewStatus === "unmastered").length;
         const partial = nb.mistakes.filter((m) => m.reviewStatus === "partial").length;
@@ -1653,14 +2594,14 @@ ${unitListDesc}
                 <div class="nb-date">${escapeHtml(subMetaLine)}</div>
               </div>
               <span class="nb-pill ${nb.isPerfect ? "perfect" : "errors"}">
-                ${nb.isPerfect ? `滿分 ${nb.correctCount}/${nb.totalCount}` : `錯 ${nb.mistakes.length} 題`}
+                ${nb.isPerfect ? `滿分 ${nb.correctCount}/${nb.totalCount}` : `收錄 ${nb.mistakes.length} 題`}
               </span>
             </div>
 
             <div class="nb-meta">
               ${
                 nb.isPerfect
-                  ? `<span>🌟 20 題零失誤，達 5** 頂尖水準！</span>`
+                  ? `<span>🌟 20 題零失誤零猶豫，達 5** 頂尖水準！</span>`
                   : `<span>🔴 未懂 ${unmastered}</span><span>🟡 半懂 ${partial}</span><span>🟢 已掌握 ${mastered}</span>`
               }
             </div>
@@ -1680,7 +2621,7 @@ ${unitListDesc}
         if (!nb) return;
         if (nb.isPerfect) {
           spawnConfetti();
-          showToast(`🏆 Set #${nb.setNumber} 全對滿分（${nb.correctCount}/${nb.totalCount}），無錯題紀錄！`);
+          showToast(`🏆 全對滿分（${nb.correctCount}/${nb.totalCount}），無錯題紀錄！`);
           return;
         }
         activeNotebookId = nb.id;
@@ -1701,16 +2642,9 @@ ${unitListDesc}
     document.getElementById("notebooks-shelf-view").hidden = true;
     document.getElementById("notebook-detail-view").hidden = false;
 
-    const titleText =
-      nb.mode === "drill"
-        ? `弱項加練錯題簿（${nb.drillUnitName}）`
-        : nb.mode === "custom"
-        ? `專項特訓 Set #${nb.setNumber} 錯題簿`
-        : `Set #${nb.setNumber} 錯題簿`;
-    document.getElementById("detail-notebook-title").textContent = titleText;
-    document.getElementById("detail-notebook-meta").textContent = `${nb.date} ｜ 答對 ${nb.correctCount}/${nb.totalCount} ｜ 錯 ${nb.mistakes.length} 題`;
+    document.getElementById("detail-notebook-title").textContent = getNotebookDisplayTitle(nb);
+    document.getElementById("detail-notebook-meta").textContent = `${nb.date} ｜ 答對 ${nb.correctCount}/${nb.totalCount} ｜ 收錄 ${nb.mistakes.length} 題`;
 
-    // Update filter pills active state
     document.querySelectorAll("#mistake-filter-pills .filter-pill").forEach((pill) => {
       pill.classList.toggle("active", pill.dataset.filter === activeMistakeFilter);
     });
@@ -1735,6 +2669,8 @@ ${unitListDesc}
     const setPillLabel =
       nb.mode === "drill"
         ? "弱項加練"
+        : nb.mode === "traps50"
+        ? "高頻陷阱"
         : nb.mode === "custom"
         ? `專項特訓 Set #${nb.setNumber}`
         : `Set #${nb.setNumber}`;
@@ -1743,7 +2679,7 @@ ${unitListDesc}
       .map((m, idx) => {
         const q = getQuestionById(m.questionId);
         if (!q) return "";
-        const delayMs = Math.min(idx * 70, 420);
+        const delayMs = Math.min(idx * 60, 420);
 
         const optionsListHtml = ["A", "B", "C", "D"]
           .map((letter) => {
@@ -1764,15 +2700,25 @@ ${unitListDesc}
           (r) => `<option value="${escapeHtml(r)}" ${m.errorReason === r ? "selected" : ""}>${escapeHtml(r)}</option>`
         ).join("");
 
-        const blindSpot = q.distractorDiagnosis[m.selectedOption] || "請重溫題目關鍵條件與經濟學定義。";
+        const blindSpot = m.isLuckyGuess
+          ? `你當時選了正解 ${q.correctAnswer}，但點亮了「🚩 靠撞/猶豫」標記！正解關鍵：${q.distractorDiagnosis[q.correctAnswer] || ""}`
+          : q.distractorDiagnosis[m.selectedOption] || "請重溫題目關鍵條件與經濟學定義。";
+
+        const srsInfo = state.srsQueue?.[q.id];
+        const srsHint =
+          m.reviewStatus === "mastered"
+            ? "✅ 已掌握（已移出 SRS 到期隊列）"
+            : srsInfo?.nextReviewAt
+            ? `📅 SRS 下次重溫：${formatDate(new Date(srsInfo.nextReviewAt))}（連對進度 ${srsInfo.streak || 0}/2）`
+            : "📅 SRS 待重溫";
 
         return `
           <article class="mistake-sheet" style="animation-delay: ${delayMs}ms" data-qid="${q.id}">
-            <!-- Top Header Bar with Double Black Line -->
             <header class="sheet-header">
               <div class="sheet-title-block">
                 <h3 class="sheet-main-title">【MC 題型專用錯題簿】</h3>
                 <span class="sheet-set-pill">${escapeHtml(setPillLabel)} · #${idx + 1}</span>
+                ${m.isLuckyGuess ? `<span class="badge badge-source-HKDSE">🚩 靠撞蒙對・強制覆盤</span>` : ""}
               </div>
 
               <div class="sheet-meta-rows">
@@ -1796,28 +2742,30 @@ ${unitListDesc}
               </div>
             </header>
 
-            <!-- 2x2 Four-Quadrant Grid -->
             <div class="quadrant-grid">
-              <!-- Top-Left: Q1 -->
               <section class="quadrant q-box-1">
                 <h4 class="quadrant-title">
                   <span>1. 題目 &amp; 來源</span>
-                  <span class="badge badge-source-${q.sourceType}">${escapeHtml(SOURCE_LABELS[q.sourceType])}</span>
+                  <span class="badge badge-source-${escapeHtml(q.sourceType)}">${escapeHtml(SOURCE_LABELS[q.sourceType] || q.sourceType)}</span>
                 </h4>
                 <div style="font-size:0.75rem; color:#475569; margin-bottom:6px; font-weight:600;">
                   題源：${escapeHtml(q.source)}
                 </div>
                 <p class="q1-stem">${escapeHtml(q.question)}</p>
+                ${renderDiagramHTML(q)}
                 <ul class="q1-options">
                   ${optionsListHtml}
                 </ul>
               </section>
 
-              <!-- Top-Right: Q2 -->
               <section class="quadrant q-box-2">
                 <h4 class="quadrant-title">
                   <span>2. 錯因分析（當時點諗？）</span>
-                  <span style="font-size:0.76rem; color:var(--coral);">誤選 ${m.selectedOption} → 正解 ${q.correctAnswer}</span>
+                  <span style="font-size:0.76rem; color:var(--coral);">${
+                    m.isLuckyGuess
+                      ? `🚩 靠撞選 ${m.selectedOption}`
+                      : `誤選 ${m.selectedOption} → 正解 ${q.correctAnswer}`
+                  }</span>
                 </h4>
                 <div class="q2-diagnosis">
                   <strong>盲點剖析：</strong>${escapeHtml(blindSpot)}
@@ -1826,24 +2774,21 @@ ${unitListDesc}
                 <textarea class="q2-note-input" data-qid="${q.id}" placeholder="記下當時為何中伏、下次審題要留意的字眼...">${escapeHtml(m.customNote || "")}</textarea>
               </section>
 
-              <!-- Bottom-Left: Q3 -->
               <section class="quadrant q-box-3">
-                <h4 class="quadrant-title">
-                  <span>3. 正確步驟 &amp; 關鍵概念</span>
-                </h4>
+                <h4 class="quadrant-title"><span>3. 正確步驟 &amp; 關鍵概念</span></h4>
                 <div class="keyword-chips">
-                  ${q.examKeywords.map((kw) => `<span class="keyword-chip">${escapeHtml(kw)}</span>`).join("")}
+                  ${(q.examKeywords || []).map((kw) => `<span class="keyword-chip">${escapeHtml(kw)}</span>`).join("")}
                 </div>
                 <ol class="q3-steps">
-                  ${q.stepByStepLogic.map((step) => `<li>${escapeHtml(step.replace(/^\d+\.\s*/, ""))}</li>`).join("")}
+                  ${(q.stepByStepLogic || []).map((step) => `<li>${escapeHtml(String(step).replace(/^\d+\.\s*/, ""))}</li>`).join("")}
                 </ol>
               </section>
 
-              <!-- Bottom-Right: Q4 -->
               <section class="quadrant q-box-4">
                 <div>
                   <h4 class="quadrant-title">
                     <span>4. 避坑指南 / 技巧</span>
+                    <span class="no-print" style="font-size:0.73rem; color:#78716c; font-weight:700;">${escapeHtml(srsHint)}</span>
                   </h4>
                   <div class="q4-tip">💡 ${escapeHtml(q.pitfallTip)}</div>
                 </div>
@@ -1868,7 +2813,8 @@ ${unitListDesc}
       })
       .join("");
 
-    // Bind interactive controls inside the 2x2 sheets
+    bindDiagramZoomHandlers(listEl);
+
     listEl.querySelectorAll(".error-reason-select").forEach((sel) => {
       sel.addEventListener("change", () => {
         const m = nb.mistakes.find((item) => item.questionId === sel.dataset.qid);
@@ -1894,11 +2840,15 @@ ${unitListDesc}
       const qid = bar.dataset.qid;
       bar.querySelectorAll(".review-choice").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const m = nb.mistakes.find((item) => item.questionId === qid);
-          if (!m) return;
-          m.reviewStatus = btn.dataset.status;
+          const newSt = btn.dataset.status;
+          // Update SRS schedule per spec: unmastered -> 1 day, partial -> 3 days, mastered -> clear
+          scheduleSrsForQuestion(qid, newSt);
           saveState();
+          updateChrome();
           renderNotebookDetail(nb.id);
+          if (newSt === "unmastered") showToast("📅 已排程於 1 天後到期重溫");
+          else if (newSt === "partial") showToast("📅 已排程於 3 天後到期重溫");
+          else showToast("✅ 已標記為掌握並移出到期隊列");
         });
       });
     });
@@ -1908,22 +2858,22 @@ ${unitListDesc}
   function renderSettingsView() {
     const tableWrap = document.getElementById("bank-stats-table");
     if (tableWrap) {
-      let totalA = 0, totalB = 0, totalC = 0;
-      const rows = UNITS.map((u) => {
+      let totalA = 0, totalB = 0, totalC = 0, totalBilly = 0, totalDiag = 0;
+      const rowsHtml = UNITS.map((u) => {
         const qs = QUESTIONS.filter((q) => q.unitId === u.id);
         const a = qs.filter((q) => q.sourceType === "HKEAA").length;
         const b = qs.filter((q) => q.sourceType === "HKCEE").length;
         const c = qs.filter((q) => q.sourceType === "HKDSE").length;
-        totalA += a;
-        totalB += b;
-        totalC += c;
+        const billy = qs.filter((q) => q.sourceType === "BILLY").length;
+        const diag = qs.filter((q) => q.diagramImg || q.svgDiagram).length;
+        totalA += a; totalB += b; totalC += c; totalBilly += billy; totalDiag += diag;
         return `
           <tr>
             <td><strong>${escapeHtml(u.name)}</strong></td>
-            <td>${a} 題</td>
-            <td>${b} 題</td>
-            <td>${c} 題</td>
-            <td><strong>${qs.length} 題</strong></td>
+            <td>${a + b + c} 題</td>
+            <td style="color:#854d0e; font-weight:700;">${billy} 題${diag > 0 ? ` (含圖 ${diag})` : ""}</td>
+            <td style="color:#0f766e; font-weight:700;">2 組 (∞)</td>
+            <td><strong>${qs.length} 題 + ∞</strong></td>
           </tr>
         `;
       }).join("");
@@ -1933,37 +2883,20 @@ ${unitListDesc}
           <thead>
             <tr>
               <th>HKDSE 經濟科必修單元（共 12 單元）</th>
-              <th>A｜考評局樣本/練習卷</th>
-              <th>B｜歷屆會考 CEE</th>
-              <th>C｜歷屆 DSE PP</th>
+              <th>原有三大精選庫</th>
+              <th>Billy Econ 歷屆純中文庫</th>
               <th>動態運算模型</th>
-              <th>小計</th>
+              <th>總計題量</th>
             </tr>
           </thead>
           <tbody>
-            ${UNITS.map((u) => {
-              const qs = QUESTIONS.filter((q) => q.unitId === u.id);
-              const a = qs.filter((q) => q.sourceType === "HKEAA").length;
-              const b = qs.filter((q) => q.sourceType === "HKCEE").length;
-              const c = qs.filter((q) => q.sourceType === "HKDSE").length;
-              return `
-                <tr>
-                  <td><strong>${escapeHtml(u.name)}</strong></td>
-                  <td>${a} 題</td>
-                  <td>${b} 題</td>
-                  <td>${c} 題</td>
-                  <td style="color:#0f766e; font-weight:700;">2 組 (∞)</td>
-                  <td><strong>${qs.length} 精選 + ∞</strong></td>
-                </tr>
-              `;
-            }).join("")}
+            ${rowsHtml}
             <tr style="background:#f1f5f9; font-weight:800;">
-              <td>雙引擎無限題庫總計</td>
-              <td>${totalA} 題</td>
-              <td>${totalB} 題</td>
-              <td>${totalC} 題</td>
+              <td>終極完全體題庫總計</td>
+              <td>${totalA + totalB + totalC} 題</td>
+              <td style="color:#854d0e;">${totalBilly} 題（含高清圖表 ${totalDiag} 幅）</td>
               <td style="color:#0f766e;">${window.DYNAMIC_TEMPLATE_COUNT || 24} 組 (∞ 無限)</td>
-              <td>${QUESTIONS.length} 精選 + ∞ 動態 / AI</td>
+              <td>${QUESTIONS.length} 真題 + ∞ 動態 / AI</td>
             </tr>
           </tbody>
         </table>
@@ -1972,18 +2905,17 @@ ${unitListDesc}
 
     const pwaBadge = document.getElementById("pwa-status-badge");
     if (pwaBadge) {
-      if ("serviceWorker" in navigator) {
-        pwaBadge.textContent = "✅ Service Worker 離線快取已就緒，支援 Safari 加入主畫面全螢幕離線使用";
-      } else {
-        pwaBadge.textContent = "ℹ️ 目前瀏覽器不支援 Service Worker，仍可正常本地使用與儲存進度";
-      }
+      pwaBadge.textContent =
+        "serviceWorker" in navigator
+          ? "✅ Service Worker 離線快取已就緒，支援 Safari 加入主畫面全螢幕離線使用"
+          : "ℹ️ 目前瀏覽器不支援 Service Worker，仍可正常本地使用與儲存進度";
     }
   }
 
   function exportJsonBackup() {
     const payload = {
       exportedAt: new Date().toISOString(),
-      app: "HKDSE_ECON_5STAR_SPA",
+      app: "HKDSE_ECON_5STAR_SPA_ULTIMATE",
       state: state
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -1995,7 +2927,7 @@ ${unitListDesc}
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast("⬇️ 已匯出 JSON 跨裝置備份檔案");
+    showToast("⬇️ 已匯出完整 JSON 跨裝置備份檔案");
   }
 
   function importJsonBackup(file) {
@@ -2005,14 +2937,14 @@ ${unitListDesc}
       try {
         const parsed = JSON.parse(String(reader.result));
         const incoming = parsed && parsed.state ? parsed.state : parsed;
-        if (!incoming || !Array.isArray(incoming.cycleSets) || !Array.isArray(incoming.notebooks)) {
+        if (!incoming || !Array.isArray(incoming.notebooks)) {
           throw new Error("Invalid backup format");
         }
-        state = incoming;
-        saveState();
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(incoming));
+        state = loadState();
         updateChrome();
         switchView("quiz");
-        showToast("⬆️ 備份還原成功！已同步所有進度與錯題簿");
+        showToast("⬆️ 備份還原成功！已同步所有進度、錯題簿、SRS 與口訣小筆記");
       } catch (e) {
         showToast("❌ 匯入失敗：檔案格式不正確");
       }
@@ -2020,22 +2952,206 @@ ${unitListDesc}
     reader.readAsText(file);
   }
 
+  function printWithMode(modeClass) {
+    document.body.classList.remove("print-mode-snaps", "print-mode-mnemonics");
+    if (modeClass) document.body.classList.add(modeClass);
+    window.print();
+    setTimeout(() => {
+      document.body.classList.remove("print-mode-snaps", "print-mode-mnemonics");
+    }, 600);
+  }
+
   // ==================== EVENT BINDINGS & INIT ====================
   function bindGlobalEvents() {
-    document.querySelectorAll(".nav-btn").forEach((btn) => {
+    document.querySelectorAll(".nav-btn[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (btn.dataset.view === "notebooks") {
-          activeNotebookId = null;
-        }
+        if (btn.dataset.view === "notebooks") activeNotebookId = null;
         switchView(btn.dataset.view);
       });
     });
 
     const brandHome = document.getElementById("brand-home");
-    if (brandHome) {
-      brandHome.addEventListener("click", () => switchView("quiz"));
+    if (brandHome) brandHome.addEventListener("click", () => switchView("quiz"));
+
+    // SRS Capsule Click
+    const srsBtn = document.getElementById("btn-srs-capsule");
+    if (srsBtn) {
+      srsBtn.addEventListener("click", () => {
+        const dueIds = getDueSrsQuestionIds();
+        if (dueIds.length > 0) {
+          startSrsReviewSession(dueIds);
+          return;
+        }
+        const upcoming = getUpcomingSrsQuestionIds();
+        if (upcoming.length > 0) {
+          if (window.confirm(`今日到期錯題已清零！目前尚有 ${upcoming.length} 題排程於 1–3 天後重溫嘅未掌握錯題，要立即提前加練嗎？`)) {
+            startSrsReviewSession(upcoming);
+          }
+        } else {
+          showToast("🎉 目前沒有任何待重溫錯題！繼續刷題累積實力吧！");
+        }
+      });
     }
 
+    // 50 High-Trap Sprint & 80s Timer Switch
+    const traps50Btn = document.getElementById("btn-start-50-traps");
+    if (traps50Btn) traps50Btn.addEventListener("click", startTop50HighTrapSprint);
+
+    const timedToggle = document.getElementById("toggle-timed-mode");
+    if (timedToggle) {
+      timedToggle.addEventListener("change", () => {
+        state.timedModeEnabled = timedToggle.checked;
+        saveState();
+        renderQuizView(false);
+        showToast(
+          state.timedModeEnabled
+            ? "⏱️ 已開啟 DSE 實戰限時模式（每題 80 秒倒數，超時紅字提示）"
+            : "已關閉倒數顯示（後台仍會記錄每題耗時作節奏分析）"
+        );
+      });
+    }
+
+    // Cheat Sheet Drawer
+    const openCsBtn = document.getElementById("btn-open-cheatsheet");
+    const closeCsBtn = document.getElementById("btn-close-cheatsheet");
+    const csBackdrop = document.getElementById("cheatsheet-backdrop");
+    if (openCsBtn) openCsBtn.addEventListener("click", openCheatSheetDrawer);
+    if (closeCsBtn) closeCsBtn.addEventListener("click", closeCheatSheetDrawer);
+    if (csBackdrop) csBackdrop.addEventListener("click", closeCheatSheetDrawer);
+    document.querySelectorAll("#cheatsheet-tabs .drawer-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        activeCheatTab = tab.dataset.csTab;
+        renderCheatSheetDrawerBody();
+      });
+    });
+
+    // Diagram Lightbox
+    const closeLbBtn = document.getElementById("btn-close-lightbox");
+    const lbModal = document.getElementById("diagram-lightbox");
+    if (closeLbBtn) closeLbBtn.addEventListener("click", closeDiagramLightbox);
+    if (lbModal) {
+      lbModal.addEventListener("click", (e) => {
+        if (e.target === lbModal) closeDiagramLightbox();
+      });
+    }
+
+    // Photo Snap events
+    const handleSnapFile = async (file) => {
+      if (!file) return;
+      try {
+        pendingSnapImageDataUrl = await compressImageFileToDataUrl(file);
+        const wrap = document.getElementById("snap-preview-wrap");
+        const img = document.getElementById("snap-preview-img");
+        const clr = document.getElementById("btn-snap-clear-img");
+        if (img) img.src = pendingSnapImageDataUrl;
+        if (wrap) wrap.hidden = false;
+        if (clr) clr.hidden = false;
+      } catch (err) {
+        showToast("❌ 讀取圖片失敗，請重試");
+      }
+    };
+    const camInput = document.getElementById("input-snap-camera");
+    const galInput = document.getElementById("input-snap-gallery");
+    if (camInput) camInput.addEventListener("change", (e) => handleSnapFile(e.target.files?.[0]));
+    if (galInput) galInput.addEventListener("change", (e) => handleSnapFile(e.target.files?.[0]));
+
+    const clrSnapImg = document.getElementById("btn-snap-clear-img");
+    if (clrSnapImg) {
+      clrSnapImg.addEventListener("click", () => {
+        pendingSnapImageDataUrl = null;
+        if (camInput) camInput.value = "";
+        if (galInput) galInput.value = "";
+        const wrap = document.getElementById("snap-preview-wrap");
+        if (wrap) wrap.hidden = true;
+        clrSnapImg.hidden = true;
+      });
+    }
+
+    const snapSaveKeyBtn = document.getElementById("btn-snap-save-key");
+    if (snapSaveKeyBtn) {
+      snapSaveKeyBtn.addEventListener("click", () => {
+        const val = (document.getElementById("snap-inline-api-key")?.value || "").trim();
+        if (!val) {
+          showToast("⚠️ 請貼上有效的 Gemini API Key");
+          return;
+        }
+        engineConfig.geminiApiKey = val;
+        saveEngineConfig();
+        updateChrome();
+        renderSnapView();
+        showToast("✅ 已儲存 Gemini API Key，現在可立即影題即析！");
+      });
+    }
+
+    const runSnapBtn = document.getElementById("btn-run-snap");
+    if (runSnapBtn) runSnapBtn.addEventListener("click", runPhotoSnapDiagnosis);
+
+    const printSnapsBtn = document.getElementById("btn-print-snaps");
+    if (printSnapsBtn) printSnapsBtn.addEventListener("click", () => printWithMode("print-mode-snaps"));
+
+    // Mnemonics & Pocket Notes events
+    document.querySelectorAll(".mn-subtab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeMnemonicSubtab = btn.dataset.mnTab;
+        renderMnemonicsView();
+      });
+    });
+
+    const toggleCustomMnBtn = document.getElementById("btn-toggle-custom-mn-form");
+    const customMnCard = document.getElementById("custom-mn-form-card");
+    const cancelCustomMnBtn = document.getElementById("btn-cancel-custom-mn");
+    const saveCustomMnBtn = document.getElementById("btn-save-custom-mn");
+    if (toggleCustomMnBtn && customMnCard) {
+      toggleCustomMnBtn.addEventListener("click", () => {
+        customMnCard.hidden = !customMnCard.hidden;
+      });
+    }
+    if (cancelCustomMnBtn && customMnCard) {
+      cancelCustomMnBtn.addEventListener("click", () => {
+        customMnCard.hidden = true;
+      });
+    }
+    if (saveCustomMnBtn) {
+      saveCustomMnBtn.addEventListener("click", () => {
+        const uid = Number(document.getElementById("custom-mn-unit")?.value || 1);
+        const title = (document.getElementById("custom-mn-title")?.value || "").trim();
+        const chant = (document.getElementById("custom-mn-chant")?.value || "").trim();
+        const breakdown = (document.getElementById("custom-mn-breakdown")?.value || "").trim();
+        if (!title || !chant) {
+          showToast("⚠️ 請填寫口訣標題與順口溜內容");
+          return;
+        }
+        if (!state.customMnemonics) state.customMnemonics = [];
+        state.customMnemonics.unshift({
+          id: `CUST-USER-${Date.now().toString(36)}`,
+          unitId: uid,
+          title,
+          chant,
+          breakdown,
+          saved: true
+        });
+        saveState();
+        updateChrome();
+        document.getElementById("custom-mn-title").value = "";
+        document.getElementById("custom-mn-chant").value = "";
+        document.getElementById("custom-mn-breakdown").value = "";
+        if (customMnCard) customMnCard.hidden = true;
+        activeMnemonicSubtab = "saved";
+        renderMnemonicsView();
+        showToast("✍️ 已儲存自創口訣並收入「我的口訣小筆記」！");
+      });
+    }
+
+    const printMnBtn = document.getElementById("btn-print-mnemonics");
+    if (printMnBtn) {
+      printMnBtn.addEventListener("click", () => {
+        activeMnemonicSubtab = "saved";
+        renderMnemonicsView();
+        printWithMode("print-mode-mnemonics");
+      });
+    }
+
+    // Topic Filter Card events
     const exitDrillBtn = document.getElementById("btn-exit-drill");
     if (exitDrillBtn) {
       exitDrillBtn.addEventListener("click", () => {
@@ -2045,7 +3161,6 @@ ${unitListDesc}
       });
     }
 
-    // Topic Filter Card events
     const filterToggle = document.getElementById("topic-filter-toggle");
     if (filterToggle) {
       filterToggle.addEventListener("click", () => {
@@ -2092,8 +3207,8 @@ ${unitListDesc}
     if (btnToggleMicro) {
       btnToggleMicro.addEventListener("click", () => {
         const cur = new Set(state.selectedUnitIds || []);
-        const allMicroSelected = MICRO_UNIT_IDS.every((id) => cur.has(id));
-        MICRO_UNIT_IDS.forEach((id) => (allMicroSelected ? cur.delete(id) : cur.add(id)));
+        const allSelected = MICRO_UNIT_IDS.every((id) => cur.has(id));
+        MICRO_UNIT_IDS.forEach((id) => (allSelected ? cur.delete(id) : cur.add(id)));
         state.selectedUnitIds = Array.from(cur).sort((a, b) => a - b);
         saveState();
         renderTopicFilter();
@@ -2104,8 +3219,8 @@ ${unitListDesc}
     if (btnToggleMacro) {
       btnToggleMacro.addEventListener("click", () => {
         const cur = new Set(state.selectedUnitIds || []);
-        const allMacroSelected = MACRO_UNIT_IDS.every((id) => cur.has(id));
-        MACRO_UNIT_IDS.forEach((id) => (allMacroSelected ? cur.delete(id) : cur.add(id)));
+        const allSelected = MACRO_UNIT_IDS.every((id) => cur.has(id));
+        MACRO_UNIT_IDS.forEach((id) => (allSelected ? cur.delete(id) : cur.add(id)));
         state.selectedUnitIds = Array.from(cur).sort((a, b) => a - b);
         saveState();
         renderTopicFilter();
@@ -2131,6 +3246,7 @@ ${unitListDesc}
       });
     }
 
+    // Notebook & Goodnotes PDF export
     const backShelfBtn = document.getElementById("btn-back-shelf");
     if (backShelfBtn) {
       backShelfBtn.addEventListener("click", () => {
@@ -2147,16 +3263,10 @@ ${unitListDesc}
     });
 
     const exportPdfBtn = document.getElementById("btn-export-pdf");
-    if (exportPdfBtn) {
-      exportPdfBtn.addEventListener("click", () => {
-        window.print();
-      });
-    }
+    if (exportPdfBtn) exportPdfBtn.addEventListener("click", () => printWithMode(null));
 
     const closeModalBtn = document.getElementById("btn-close-modal");
-    if (closeModalBtn) {
-      closeModalBtn.addEventListener("click", closeDiagnosticModal);
-    }
+    if (closeModalBtn) closeModalBtn.addEventListener("click", closeDiagnosticModal);
 
     const modalBackdrop = document.getElementById("diagnostic-modal");
     if (modalBackdrop) {
@@ -2187,8 +3297,8 @@ ${unitListDesc}
       if (statusLine) {
         statusLine.textContent =
           mode === "ai_gemini"
-            ? "目前選擇：AI 雲端無限原創引擎（離線或限額時自動降級至本地離線無限引擎）"
-            : `目前選擇：離線無限混合引擎（108 題精選庫 ＋ ${window.DYNAMIC_TEMPLATE_COUNT || 24} 組動態運算模板，完全離線）`;
+            ? "目前選擇：AI 雲端無限原創引擎（亦同步啟用「📸 影題即析」，離線自動降級）"
+            : `目前選擇：離線無限混合引擎（${QUESTIONS.length} 題真題庫 ＋ ${window.DYNAMIC_TEMPLATE_COUNT || 24} 組動態運算模板，完全離線）`;
       }
     }
 
@@ -2245,8 +3355,8 @@ ${unitListDesc}
         closeEngineModal();
         showToast(
           engineConfig.mode === "ai_gemini"
-            ? "✅ 已啟用 AI 雲端無限原創引擎（將於下次開新 Set 時生效）"
-            : "✅ 已切換至離線無限混合引擎（108 題精選 ＋ 動態無限題庫）"
+            ? "✅ 已啟用 AI 雲端無限原創引擎及「📸 影題即析」"
+            : "✅ 已切換至離線無限混合引擎"
         );
       });
     }
@@ -2255,24 +3365,18 @@ ${unitListDesc}
         if (!applyEngineFromModal()) return;
         closeEngineModal();
         const sel = state.selectedUnitIds || UNITS.map((u) => u.id);
-        if (sel.length > 0 && sel.length < UNITS.length) {
-          startCustomTopicSet(sel);
-        } else {
-          startNextCycleSet();
-        }
+        if (sel.length > 0 && sel.length < UNITS.length) startCustomTopicSet(sel);
+        else startNextCycleSet();
       });
     }
 
     const exportJsonBtn = document.getElementById("btn-export-json");
-    if (exportJsonBtn) {
-      exportJsonBtn.addEventListener("click", exportJsonBackup);
-    }
+    if (exportJsonBtn) exportJsonBtn.addEventListener("click", exportJsonBackup);
 
     const importJsonInput = document.getElementById("input-import-json");
     if (importJsonInput) {
       importJsonInput.addEventListener("change", (e) => {
-        const file = e.target.files && e.target.files[0];
-        importJsonBackup(file);
+        importJsonBackup(e.target.files?.[0]);
         importJsonInput.value = "";
       });
     }
@@ -2280,7 +3384,9 @@ ${unitListDesc}
     const resetBtn = document.getElementById("btn-reset-all");
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
-        if (window.confirm("確定要清除全部刷題進度、四宮格錯題簿與診斷報告並重新開始嗎？")) {
+        if (window.confirm("確定要清除全部刷題進度、四宮格錯題簿、SRS 排程與診斷報告並重新開始嗎？")) {
+          stopQuestionTimer();
+          currentTrackQId = null;
           state = createFreshState();
           activeNotebookId = null;
           saveState();
@@ -2295,22 +3401,19 @@ ${unitListDesc}
   function registerServiceWorker() {
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js").catch(() => {
-          // Ignore SW registration failure on file:// or unsupported origins
-        });
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
       });
     }
   }
 
-  // Expose minimal debug/test hook for verification without polluting globals
   window.__ECON_APP__ = {
     getState: () => state,
+    getTotalBankSize: () => QUESTIONS.length,
     generateCycleSets: generateCycleSets,
     startNextCycleSet: startNextCycleSet,
     switchView: switchView
   };
 
-  // Boot
   bindGlobalEvents();
   registerServiceWorker();
   updateChrome();

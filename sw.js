@@ -1,9 +1,11 @@
-const CACHE_NAME = "hkdse-econ-5star-v5";
+const CACHE_NAME = "hkdse-econ-5star-v6";
 const ASSETS = [
   "./",
   "./index.html",
   "./style.css",
+  "./cheatsheet_data.js",
   "./questions.js",
+  "./billy_questions.js",
   "./app.js",
   "./manifest.json",
   "./icon.svg",
