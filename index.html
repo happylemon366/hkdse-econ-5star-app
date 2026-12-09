@@ -83,6 +83,54 @@
   <main class="app-main">
     <!-- ==================== VIEW 1: QUIZ ==================== -->
     <section id="view-quiz" class="view-section active">
+      <!-- Collapsible Micro/Macro Topic Filter Card -->
+      <div class="topic-filter-card no-print" id="topic-filter-card">
+        <div class="topic-filter-header" id="topic-filter-toggle" role="button" tabindex="0" aria-expanded="true">
+          <div class="topic-filter-title-wrap">
+            <span class="topic-filter-title">🎯 自選操練課題篩選器</span>
+            <span class="topic-mode-pill" id="topic-mode-pill">全範圍 5-Set 大循環（12/12 課題）</span>
+          </div>
+          <span class="topic-collapse-btn" id="topic-collapse-label">收起 ▴</span>
+        </div>
+
+        <div class="topic-filter-body" id="topic-filter-body">
+          <div class="topic-quick-actions">
+            <button type="button" class="btn-secondary btn-sm" id="btn-topic-select-all">✅ 全選全部課題</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-topic-clear-all">🗑️ 清空選擇</button>
+            <button type="button" class="btn-danger btn-sm" id="btn-topic-select-weak">🔴 一鍵勾選弱項課題</button>
+          </div>
+
+          <div class="topic-groups-grid">
+            <!-- Group A: Microeconomics (Units 1-7) -->
+            <div class="topic-group-panel">
+              <div class="topic-group-head">
+                <h4>📘 板塊 A：微觀經濟學（Microeconomics）</h4>
+                <button type="button" class="btn-ghost btn-sm" id="btn-toggle-micro">全選 / 取消</button>
+              </div>
+              <div class="topic-cards-list" id="topic-list-micro">
+                <!-- Rendered by app.js -->
+              </div>
+            </div>
+
+            <!-- Group B: Macroeconomics (Units 8-12) -->
+            <div class="topic-group-panel">
+              <div class="topic-group-head">
+                <h4>🌍 板塊 B：宏觀經濟學（Macroeconomics）</h4>
+                <button type="button" class="btn-ghost btn-sm" id="btn-toggle-macro">全選 / 取消</button>
+              </div>
+              <div class="topic-cards-list" id="topic-list-macro">
+                <!-- Rendered by app.js -->
+              </div>
+            </div>
+          </div>
+
+          <div class="topic-filter-footer">
+            <span class="topic-selection-hint" id="topic-selection-hint">已選 12 個課題（全選時維持 5-Set 大循環全課題覆蓋模式）</span>
+            <button type="button" class="btn-primary" id="btn-apply-topic-filter">🚀 套用課題並開始 20 題新 Set</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Quiz Header Progress Bar -->
       <div class="quiz-topbar no-print" id="quiz-topbar">
         <div class="quiz-meta-left">

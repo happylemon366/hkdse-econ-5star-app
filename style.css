@@ -364,6 +364,219 @@ button, select, textarea, input {
   cursor: pointer;
 }
 
+/* ==================== MICRO/MACRO TOPIC FILTER CARD ==================== */
+.topic-filter-card {
+  background: var(--surface);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 20px;
+  overflow: hidden;
+}
+
+.topic-filter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: linear-gradient(90deg, #f8fafc, #eff6ff);
+  cursor: pointer;
+  user-select: none;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.topic-filter-card.collapsed .topic-filter-header {
+  border-bottom: none;
+}
+
+.topic-filter-card.collapsed .topic-filter-body {
+  display: none;
+}
+
+.topic-filter-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.topic-filter-title {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.topic-mode-pill {
+  font-size: 0.78rem;
+  font-weight: 800;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid #bfdbfe;
+}
+
+.topic-mode-pill.locked-mode {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+
+.topic-mode-pill.empty-mode {
+  background: var(--coral-bg);
+  color: var(--coral);
+  border-color: #fecdd3;
+}
+
+.topic-collapse-btn {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.topic-filter-body {
+  padding: 16px 18px 18px;
+}
+
+.topic-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.topic-groups-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+
+.topic-group-panel {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.topic-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.topic-group-head h4 {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.topic-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.topic-item-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  background: #ffffff;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.15s ease;
+  min-height: 44px;
+}
+
+.topic-item-card:hover {
+  border-color: var(--primary);
+  background: #fafcff;
+}
+
+.topic-item-card.checked {
+  border-color: var(--primary);
+  background: #eff6ff;
+}
+
+.topic-item-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.topic-item-left input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.topic-item-name {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.topic-item-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--ink-muted);
+}
+
+.topic-item-stat.stat-red {
+  background: var(--coral-bg);
+  color: var(--coral);
+}
+
+.topic-item-stat.stat-yellow {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.topic-item-stat.stat-green {
+  background: var(--emerald-bg);
+  color: var(--emerald);
+}
+
+.topic-filter-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.topic-selection-hint {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
 /* ==================== QUIZ STAGE ==================== */
 .quiz-topbar {
   display: flex;
@@ -1978,6 +2191,12 @@ button, select, textarea, input {
     grid-template-columns: 1fr 1fr;
   }
   .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 680px) {
+  .topic-groups-grid {
     grid-template-columns: 1fr;
   }
 }

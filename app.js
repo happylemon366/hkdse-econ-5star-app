@@ -31,6 +31,12 @@
   const UNITS = window.ECON_UNITS || [];
   const Q_MAP = new Map(QUESTIONS.map((q) => [q.id, q]));
   const UNIT_MAP = new Map(UNITS.map((u) => [u.id, u]));
+  const MICRO_UNIT_IDS = [1, 2, 3, 4, 5, 6, 7];
+  const MACRO_UNIT_IDS = [8, 9, 10, 11, 12];
+  const UNIT_DISPLAY_LABELS = {
+    5: "單元 05：生產與成本（含廠商所有權與規模經濟）",
+    10: "單元 10：貨幣與銀行（含存款創造與貨幣數量論）"
+  };
 
   // Engine Configuration (persisted in localStorage)
   let engineConfig = loadEngineConfig();
@@ -173,9 +179,11 @@
         usedInThisSet.add(dynQ.id);
         ids.push(dynQ.id);
       } else {
-        // Safety fallback if dynamic generator absent
-        const anyUnitQ = QUESTIONS.filter((q) => q.unitId === unitId && !usedInThisSet.has(q.id));
-        const picked = anyUnitQ[0] || QUESTIONS[0];
+        // Safety fallback strictly within the requested unitId
+        const sameUnitQs = QUESTIONS.filter((q) => q.unitId === unitId);
+        const unusedSame = sameUnitQs.filter((q) => !usedInThisSet.has(q.id));
+        const pool = unusedSame.length > 0 ? unusedSame : sameUnitQs;
+        const picked = pool[Math.floor(Math.random() * pool.length)] || QUESTIONS[0];
         usedInThisSet.add(picked.id);
         ids.push(picked.id);
       }
@@ -250,7 +258,8 @@ ${unitListDesc}
     for (const k of ["A", "B", "C", "D"]) {
       if (!raw.options[k]) return null;
     }
-    const uid = UNIT_MAP.has(Number(raw.unitId)) ? Number(raw.unitId) : fallbackUnitId;
+    // Strictly enforce requested fallbackUnitId so topic-locked Sets never leak unselected units
+    const uid = UNIT_MAP.has(Number(fallbackUnitId)) ? Number(fallbackUnitId) : Number(raw.unitId) || 1;
     const diag = raw.distractorDiagnosis || {};
     const safeDiag = {
       A: diag.A || "請核對本選項與題目條件之邏輯關係。",
@@ -332,19 +341,24 @@ ${unitListDesc}
     const seenSet = new Set();
     const firstSetIds = buildOfflineHybridSet(cycleUnitQuotas[0], customQuestions, seenSet);
     return {
-      version: 3,
+      version: 4,
       cycleNumber: 1,
       globalSetCounter: 1,
+      customSetCounter: 1,
       currentSetIndex: 0, // 0..4 within current 5-Set cycle
+      selectedUnitIds: UNITS.map((u) => u.id),
+      filterCollapsed: false,
+      unitHistory: {}, // { [unitId]: { total, correct } }
       cycleUnitQuotas: cycleUnitQuotas,
       cycleSets: [firstSetIds, [], [], [], []],
       customQuestions: customQuestions,
       seenStaticIds: Array.from(seenSet),
       cycleAnswers: {}, // { [qId]: { unitId, isCorrect, selected, errorReason } } for current cycle
       activeSession: {
-        mode: "cycle", // "cycle" | "drill"
+        mode: "cycle", // "cycle" | "custom" | "drill"
         setNumber: 1,
         cycleNumber: 1,
+        customUnitIds: null,
         drillUnitId: null,
         drillUnitName: null,
         questionIds: firstSetIds.slice(),
@@ -357,6 +371,28 @@ ${unitListDesc}
     };
   }
 
+  function backfillUnitHistory(parsed) {
+    const hist = {};
+    if (Array.isArray(parsed.diagnosticReports)) {
+      parsed.diagnosticReports.forEach((rep) => {
+        (rep.units || []).forEach((u) => {
+          if (!hist[u.unitId]) hist[u.unitId] = { total: 0, correct: 0 };
+          hist[u.unitId].total += Number(u.total) || 0;
+          hist[u.unitId].correct += Number(u.correct) || 0;
+        });
+      });
+    }
+    if (parsed.cycleAnswers && typeof parsed.cycleAnswers === "object") {
+      Object.values(parsed.cycleAnswers).forEach((rec) => {
+        if (!rec || !rec.unitId) return;
+        if (!hist[rec.unitId]) hist[rec.unitId] = { total: 0, correct: 0 };
+        hist[rec.unitId].total += 1;
+        if (rec.isCorrect) hist[rec.unitId].correct += 1;
+      });
+    }
+    return hist;
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -365,11 +401,23 @@ ${unitListDesc}
       if (!parsed || !parsed.activeSession || !Array.isArray(parsed.activeSession.questionIds)) {
         return createFreshState();
       }
-      // Migrate older v2 saved states gracefully
+      // Migrate older saved states gracefully without losing any localStorage records
       if (!parsed.customQuestions) parsed.customQuestions = {};
       if (!Array.isArray(parsed.seenStaticIds)) parsed.seenStaticIds = [];
       if (!Array.isArray(parsed.cycleUnitQuotas) || parsed.cycleUnitQuotas.length !== 5) {
         parsed.cycleUnitQuotas = generateCycleUnitQuotas();
+      }
+      if (!Array.isArray(parsed.selectedUnitIds)) {
+        parsed.selectedUnitIds = UNITS.map((u) => u.id);
+      }
+      if (typeof parsed.customSetCounter !== "number" || parsed.customSetCounter < 1) {
+        parsed.customSetCounter = 1;
+      }
+      if (typeof parsed.filterCollapsed !== "boolean") {
+        parsed.filterCollapsed = false;
+      }
+      if (!parsed.unitHistory || typeof parsed.unitHistory !== "object") {
+        parsed.unitHistory = backfillUnitHistory(parsed);
       }
       const hasAllActive = parsed.activeSession.questionIds.every(
         (id) => Q_MAP.has(id) || Boolean(parsed.customQuestions[id])
@@ -598,11 +646,18 @@ ${unitListDesc}
       setTag.textContent = `弱項加練 10 題 · ${session.drillUnitName}`;
       setTag.classList.add("drill-mode");
       exitDrillBtn.hidden = false;
+    } else if (session.mode === "custom") {
+      const lockCount = Array.isArray(session.customUnitIds) ? session.customUnitIds.length : 0;
+      setTag.textContent = `🎯 專項特訓 Set #${session.setNumber} · 鎖定 ${lockCount} 個課題`;
+      setTag.classList.add("drill-mode");
+      exitDrillBtn.hidden = false;
     } else {
       setTag.textContent = `Set #${session.setNumber} · 全範圍綜合卷（第 ${state.currentSetIndex + 1}/5 Set）`;
       setTag.classList.remove("drill-mode");
       exitDrillBtn.hidden = true;
     }
+
+    renderTopicFilter();
 
     progressLabel.textContent = `第 ${idx + 1} / ${total} 題`;
     liveScore.textContent = `正確：${correctSoFar} ｜ 錯題：${wrongSoFar}`;
@@ -643,6 +698,8 @@ ${unitListDesc}
       const nextBtnText = isLastQuestion
         ? session.mode === "drill"
           ? "完成 10 題弱項加練並結算"
+          : session.mode === "custom"
+          ? `完成專項特訓 Set #${session.setNumber} 並生成錯題簿 📒`
           : "完成本 Set 並生成錯題簿 📒"
         : "下一題 →";
 
@@ -732,6 +789,12 @@ ${unitListDesc}
       timestamp: Date.now()
     };
 
+    // Record cumulative per-unit historical stats for Topic Filter badges
+    if (!state.unitHistory) state.unitHistory = {};
+    if (!state.unitHistory[q.unitId]) state.unitHistory[q.unitId] = { total: 0, correct: 0 };
+    state.unitHistory[q.unitId].total += 1;
+    if (isCorrect) state.unitHistory[q.unitId].correct += 1;
+
     // Record into current 5-Set cycle coverage if in cycle mode
     if (session.mode === "cycle") {
       state.cycleAnswers[q.id] = {
@@ -812,6 +875,7 @@ ${unitListDesc}
       mode: session.mode,
       setNumber: session.setNumber,
       cycleNumber: session.cycleNumber,
+      customUnitIds: session.customUnitIds ? session.customUnitIds.slice() : null,
       drillUnitName: session.drillUnitName || null,
       date: today,
       totalCount: totalCount,
@@ -825,7 +889,9 @@ ${unitListDesc}
 
     let justGeneratedReport = null;
 
-    if (session.mode === "cycle") {
+    if (session.mode === "custom") {
+      state.customSetCounter = (state.customSetCounter || 1) + 1;
+    } else if (session.mode === "cycle") {
       // Advance cycle progress
       const finishedSetIdx = state.currentSetIndex;
       if (finishedSetIdx === SETS_PER_CYCLE - 1) {
@@ -874,6 +940,8 @@ ${unitListDesc}
     const titleLabel =
       nb.mode === "drill"
         ? `弱項加練完成：${nb.drillUnitName}`
+        : nb.mode === "custom"
+        ? `專項特訓 Set #${nb.setNumber} 結算完成！`
         : `Set #${nb.setNumber} 結算完成！`;
 
     summaryStage.innerHTML = `
@@ -914,6 +982,11 @@ ${unitListDesc}
               ? `<button class="btn-success" id="btn-reopen-diag">📊 重溫第 ${nb.cycleNumber} 輪 5-Set 診斷報告</button>`
               : ""
           }
+          ${
+            nb.mode === "custom" && Array.isArray(nb.customUnitIds) && nb.customUnitIds.length > 0
+              ? `<button class="btn-success" id="btn-continue-custom-set">🔁 繼續專項特訓 Set #${state.customSetCounter}（鎖定 ${nb.customUnitIds.length} 個課題）</button>`
+              : ""
+          }
           <button class="btn-secondary" id="btn-start-next-set">
             ▶ 開始下一份大循環 Set #${state.globalSetCounter}（第 ${state.currentSetIndex + 1}/5 Set）
           </button>
@@ -946,9 +1019,17 @@ ${unitListDesc}
       });
     }
 
+    const contCustomBtn = document.getElementById("btn-continue-custom-set");
+    if (contCustomBtn) {
+      contCustomBtn.addEventListener("click", () => startCustomTopicSet(nb.customUnitIds));
+    }
+
     const nextSetBtn = document.getElementById("btn-start-next-set");
     if (nextSetBtn) {
-      nextSetBtn.addEventListener("click", () => startNextCycleSet());
+      nextSetBtn.addEventListener("click", () => {
+        state.selectedUnitIds = UNITS.map((u) => u.id);
+        startNextCycleSet();
+      });
     }
   }
 
@@ -996,6 +1077,165 @@ ${unitListDesc}
     saveState();
     updateChrome();
     switchView("quiz");
+  }
+
+  /**
+   * Topic-Locked Infinite Special Training Mode (20 questions strictly locked to selectedUnitIds)
+   * Supports both Engine 1 (Offline Hybrid Infinite) and Engine 2 (Gemini AI Cloud + Seamless Fallback).
+   */
+  async function startCustomTopicSet(selectedIds) {
+    const validIds = Array.from(new Set((selectedIds || []).map(Number))).filter((id) => UNIT_MAP.has(id));
+    if (validIds.length === 0) {
+      showToast("⚠️ 請至少勾選 1 個溫習課題");
+      return;
+    }
+
+    // Build 20-slot unit quota strictly from selectedIds (balanced round-robin, then shuffled)
+    const unitQuotaList = [];
+    for (let i = 0; i < SET_SIZE; i++) {
+      unitQuotaList.push(validIds[i % validIds.length]);
+    }
+    const shuffledQuota = shuffle(unitQuotaList);
+
+    const useAi = engineConfig.mode === "ai_gemini" && Boolean((engineConfig.geminiApiKey || "").trim());
+    let newSetIds = [];
+
+    if (useAi) {
+      isGeneratingAiSet = true;
+      switchView("quiz");
+      try {
+        newSetIds = await buildAiSetWithFallback(shuffledQuota);
+        showToast(`✨ AI 雲端引擎已生成 20 題鎖定 ${validIds.length} 個課題嘅專項特訓試題！`);
+      } catch (err) {
+        const seenSet = new Set(state.seenStaticIds || []);
+        newSetIds = buildOfflineHybridSet(shuffledQuota, state.customQuestions, seenSet);
+        state.seenStaticIds = Array.from(seenSet);
+        showToast(`⚡ AI 引擎暫時不可用（${err.message}），已無縫切換至離線無限引擎生成專項特訓！`);
+      } finally {
+        isGeneratingAiSet = false;
+      }
+    } else {
+      const seenSet = new Set(state.seenStaticIds || []);
+      newSetIds = buildOfflineHybridSet(shuffledQuota, state.customQuestions, seenSet);
+      state.seenStaticIds = Array.from(seenSet);
+    }
+
+    state.activeSession = {
+      mode: "custom",
+      setNumber: state.customSetCounter || 1,
+      cycleNumber: state.cycleNumber,
+      customUnitIds: validIds.slice(),
+      drillUnitId: null,
+      drillUnitName: null,
+      questionIds: newSetIds.slice(),
+      currentIndex: 0,
+      answers: {},
+      completed: false
+    };
+    saveState();
+    updateChrome();
+    switchView("quiz");
+    showToast(`🎯 已啟動專項特訓 Set #${state.activeSession.setNumber}（嚴格鎖定 ${validIds.length} 個課題）`);
+  }
+
+  // ==================== MICRO / MACRO TOPIC FILTER UI ====================
+  function getUnitHistoricalBadge(unitId) {
+    const rec = state.unitHistory && state.unitHistory[unitId];
+    // Also check if unit has any unmastered mistake in notebooks
+    const hasUnmastered = state.notebooks.some((nb) =>
+      nb.mistakes.some((m) => {
+        const q = getQuestionById(m.questionId);
+        return q && q.unitId === unitId && m.reviewStatus === "unmastered";
+      })
+    );
+    if (!rec || rec.total === 0) {
+      return { dot: "⚪", text: "未作答", cls: "", isWeak: hasUnmastered };
+    }
+    const pct = Math.round((rec.correct / rec.total) * 100);
+    if (pct < 60) {
+      return { dot: "🔴", text: `${pct}%`, cls: "stat-red", isWeak: true };
+    }
+    if (pct < 85) {
+      return { dot: "🟡", text: `${pct}%`, cls: "stat-yellow", isWeak: hasUnmastered };
+    }
+    return { dot: "🟢", text: `${pct}%`, cls: "stat-green", isWeak: hasUnmastered };
+  }
+
+  function renderTopicFilter() {
+    const card = document.getElementById("topic-filter-card");
+    const microEl = document.getElementById("topic-list-micro");
+    const macroEl = document.getElementById("topic-list-macro");
+    const modePill = document.getElementById("topic-mode-pill");
+    const collapseLbl = document.getElementById("topic-collapse-label");
+    const hintEl = document.getElementById("topic-selection-hint");
+    const toggleBtn = document.getElementById("topic-filter-toggle");
+    if (!card || !microEl || !macroEl) return;
+
+    const selectedSet = new Set(state.selectedUnitIds || []);
+    const count = selectedSet.size;
+
+    card.classList.toggle("collapsed", Boolean(state.filterCollapsed));
+    if (collapseLbl) collapseLbl.textContent = state.filterCollapsed ? "展開篩選 ▾" : "收起 ▴";
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(!state.filterCollapsed));
+
+    if (modePill) {
+      modePill.classList.remove("locked-mode", "empty-mode");
+      if (count === UNITS.length) {
+        modePill.textContent = `全範圍 5-Set 大循環（12/12 課題）`;
+      } else if (count > 0) {
+        modePill.textContent = `目前鎖定：${count} 個課題專項無限刷題`;
+        modePill.classList.add("locked-mode");
+      } else {
+        modePill.textContent = "未選擇課題（請至少勾選 1 個）";
+        modePill.classList.add("empty-mode");
+      }
+    }
+
+    if (hintEl) {
+      if (count === UNITS.length) {
+        hintEl.textContent = "已全選 12 個課題：套用後維持「5-Set 大循環（100 題全課題覆蓋）」模式。";
+      } else if (count > 0) {
+        hintEl.textContent = `已鎖定 ${count} 個課題：套用後進入【專項鎖定無限特訓模式】，100% 只出已選課題！`;
+      } else {
+        hintEl.textContent = "⚠️ 尚未勾選任何課題，請至少勾選 1 個溫習課題。";
+      }
+    }
+
+    const renderGroup = (unitIds, container) => {
+      container.innerHTML = unitIds
+        .map((uid) => {
+          const u = UNIT_MAP.get(uid);
+          if (!u) return "";
+          const checked = selectedSet.has(uid);
+          const stat = getUnitHistoricalBadge(uid);
+          const label = UNIT_DISPLAY_LABELS[uid] || u.name;
+          return `
+            <label class="topic-item-card ${checked ? "checked" : ""}" data-unit-id="${uid}">
+              <span class="topic-item-left">
+                <input type="checkbox" class="topic-checkbox" value="${uid}" ${checked ? "checked" : ""} />
+                <span class="topic-item-name">${escapeHtml(label)}</span>
+              </span>
+              <span class="topic-item-stat ${stat.cls}" title="歷史作答狀態">${stat.dot} ${escapeHtml(stat.text)}</span>
+            </label>
+          `;
+        })
+        .join("");
+
+      container.querySelectorAll(".topic-checkbox").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const uid = Number(cb.value);
+          const next = new Set(state.selectedUnitIds || []);
+          if (cb.checked) next.add(uid);
+          else next.delete(uid);
+          state.selectedUnitIds = Array.from(next).sort((a, b) => a - b);
+          saveState();
+          renderTopicFilter();
+        });
+      });
+    };
+
+    renderGroup(MICRO_UNIT_IDS, microEl);
+    renderGroup(MACRO_UNIT_IDS, macroEl);
   }
 
   function startTargetedUnitDrill(unitId) {
@@ -1390,9 +1630,17 @@ ${unitListDesc}
         const title =
           nb.mode === "drill"
             ? `弱項加練錯題簿（${nb.drillUnitName}）`
+            : nb.mode === "custom"
+            ? nb.isPerfect
+              ? `專項特訓 Set #${nb.setNumber} 全對滿分勳章 🏆`
+              : `專項特訓 Set #${nb.setNumber} 錯題簿`
             : nb.isPerfect
             ? `Set #${nb.setNumber} 全對滿分勳章 🏆`
             : `Set #${nb.setNumber} 錯題簿`;
+        const subMetaLine =
+          nb.mode === "custom" && Array.isArray(nb.customUnitIds)
+            ? `${nb.date} ｜ 專項鎖定 ${nb.customUnitIds.length} 個課題`
+            : `${nb.date} ｜ 第 ${nb.cycleNumber} 輪大循環`;
         const unmastered = nb.mistakes.filter((m) => m.reviewStatus === "unmastered").length;
         const partial = nb.mistakes.filter((m) => m.reviewStatus === "partial").length;
         const mastered = nb.mistakes.filter((m) => m.reviewStatus === "mastered").length;
@@ -1402,7 +1650,7 @@ ${unitListDesc}
             <div class="nb-head">
               <div>
                 <h3 class="nb-title">${escapeHtml(title)}</h3>
-                <div class="nb-date">${escapeHtml(nb.date)} ｜ 第 ${nb.cycleNumber} 輪大循環</div>
+                <div class="nb-date">${escapeHtml(subMetaLine)}</div>
               </div>
               <span class="nb-pill ${nb.isPerfect ? "perfect" : "errors"}">
                 ${nb.isPerfect ? `滿分 ${nb.correctCount}/${nb.totalCount}` : `錯 ${nb.mistakes.length} 題`}
@@ -1456,6 +1704,8 @@ ${unitListDesc}
     const titleText =
       nb.mode === "drill"
         ? `弱項加練錯題簿（${nb.drillUnitName}）`
+        : nb.mode === "custom"
+        ? `專項特訓 Set #${nb.setNumber} 錯題簿`
         : `Set #${nb.setNumber} 錯題簿`;
     document.getElementById("detail-notebook-title").textContent = titleText;
     document.getElementById("detail-notebook-meta").textContent = `${nb.date} ｜ 答對 ${nb.correctCount}/${nb.totalCount} ｜ 錯 ${nb.mistakes.length} 題`;
@@ -1482,7 +1732,12 @@ ${unitListDesc}
       return;
     }
 
-    const setPillLabel = nb.mode === "drill" ? "弱項加練" : `Set #${nb.setNumber}`;
+    const setPillLabel =
+      nb.mode === "drill"
+        ? "弱項加練"
+        : nb.mode === "custom"
+        ? `專項特訓 Set #${nb.setNumber}`
+        : `Set #${nb.setNumber}`;
 
     listEl.innerHTML = filteredMistakes
       .map((m, idx) => {
@@ -1784,8 +2039,95 @@ ${unitListDesc}
     const exitDrillBtn = document.getElementById("btn-exit-drill");
     if (exitDrillBtn) {
       exitDrillBtn.addEventListener("click", () => {
+        state.selectedUnitIds = UNITS.map((u) => u.id);
         startNextCycleSet();
-        showToast("已返回 5-Set 大循環綜合卷");
+        showToast("已返回 5-Set 全範圍大循環綜合卷");
+      });
+    }
+
+    // Topic Filter Card events
+    const filterToggle = document.getElementById("topic-filter-toggle");
+    if (filterToggle) {
+      filterToggle.addEventListener("click", () => {
+        state.filterCollapsed = !state.filterCollapsed;
+        saveState();
+        renderTopicFilter();
+      });
+    }
+
+    const btnTopicAll = document.getElementById("btn-topic-select-all");
+    if (btnTopicAll) {
+      btnTopicAll.addEventListener("click", () => {
+        state.selectedUnitIds = UNITS.map((u) => u.id);
+        saveState();
+        renderTopicFilter();
+      });
+    }
+
+    const btnTopicClear = document.getElementById("btn-topic-clear-all");
+    if (btnTopicClear) {
+      btnTopicClear.addEventListener("click", () => {
+        state.selectedUnitIds = [];
+        saveState();
+        renderTopicFilter();
+      });
+    }
+
+    const btnTopicWeak = document.getElementById("btn-topic-select-weak");
+    if (btnTopicWeak) {
+      btnTopicWeak.addEventListener("click", () => {
+        const weakIds = UNITS.map((u) => u.id).filter((uid) => getUnitHistoricalBadge(uid).isWeak);
+        if (weakIds.length === 0) {
+          showToast("🎉 目前未有 🔴 弱項課題（<60% 或未懂錯題），你可以先刷題或手動勾選想練嘅課題！");
+          return;
+        }
+        state.selectedUnitIds = weakIds;
+        saveState();
+        renderTopicFilter();
+        showToast(`🔴 已自動勾選 ${weakIds.length} 個弱項課題，按「套用課題」即可開始專項特訓！`);
+      });
+    }
+
+    const btnToggleMicro = document.getElementById("btn-toggle-micro");
+    if (btnToggleMicro) {
+      btnToggleMicro.addEventListener("click", () => {
+        const cur = new Set(state.selectedUnitIds || []);
+        const allMicroSelected = MICRO_UNIT_IDS.every((id) => cur.has(id));
+        MICRO_UNIT_IDS.forEach((id) => (allMicroSelected ? cur.delete(id) : cur.add(id)));
+        state.selectedUnitIds = Array.from(cur).sort((a, b) => a - b);
+        saveState();
+        renderTopicFilter();
+      });
+    }
+
+    const btnToggleMacro = document.getElementById("btn-toggle-macro");
+    if (btnToggleMacro) {
+      btnToggleMacro.addEventListener("click", () => {
+        const cur = new Set(state.selectedUnitIds || []);
+        const allMacroSelected = MACRO_UNIT_IDS.every((id) => cur.has(id));
+        MACRO_UNIT_IDS.forEach((id) => (allMacroSelected ? cur.delete(id) : cur.add(id)));
+        state.selectedUnitIds = Array.from(cur).sort((a, b) => a - b);
+        saveState();
+        renderTopicFilter();
+      });
+    }
+
+    const btnApplyFilter = document.getElementById("btn-apply-topic-filter");
+    if (btnApplyFilter) {
+      btnApplyFilter.addEventListener("click", () => {
+        const sel = state.selectedUnitIds || [];
+        if (sel.length === 0) {
+          showToast("⚠️ 請至少勾選 1 個溫習課題");
+          return;
+        }
+        state.filterCollapsed = true;
+        saveState();
+        if (sel.length === UNITS.length) {
+          startNextCycleSet();
+          showToast("✅ 已切換回全範圍 5-Set 大循環模式！");
+        } else {
+          startCustomTopicSet(sel);
+        }
       });
     }
 
@@ -1912,7 +2254,12 @@ ${unitListDesc}
       saveAndNewSetBtn.addEventListener("click", () => {
         if (!applyEngineFromModal()) return;
         closeEngineModal();
-        startNextCycleSet();
+        const sel = state.selectedUnitIds || UNITS.map((u) => u.id);
+        if (sel.length > 0 && sel.length < UNITS.length) {
+          startCustomTopicSet(sel);
+        } else {
+          startNextCycleSet();
+        }
       });
     }
 
