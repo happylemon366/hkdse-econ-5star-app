@@ -1,4 +1,4 @@
-const CACHE_NAME = "hkdse-econ-5star-v8";
+const CACHE_NAME = "hkdse-econ-5star-v9";
 const ASSETS = [
   "./",
   "./index.html",

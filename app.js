@@ -8,6 +8,7 @@
 (function () {
   "use strict";
 
+  const APP_VERSION = "v9";
   const STORAGE_KEY = "hkdse_econ_5star_spa_v2";
   const ENGINE_CONFIG_KEY = "hkdse_econ_5star_engine_v1";
   const SET_SIZE = 20;
@@ -1187,6 +1188,9 @@ ${JSON.stringify(payload)}`;
   }
 
   function updateChrome() {
+    const versionBadge = document.getElementById("app-version-badge");
+    if (versionBadge) versionBadge.textContent = APP_VERSION;
+
     const mistakeCountEl = document.getElementById("nav-mistake-count");
     if (mistakeCountEl) mistakeCountEl.textContent = String(getTotalMistakesCount());
 
