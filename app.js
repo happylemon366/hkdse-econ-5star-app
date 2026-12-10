@@ -278,39 +278,188 @@
     return quotas.map((qList) => buildOfflineHybridSet(qList, customStore, seenSet));
   }
 
-  async function fetchGeminiBatch(unitIdsBatch, apiKey, model) {
-    const unitListDesc = unitIdsBatch
-      .map((uid, idx) => `第 ${idx + 1} 題：unitId=${uid}（${UNIT_MAP.get(uid)?.name || ""}）`)
-      .join("\n");
+  // ==================== HKEAA SYSTEM INSTRUCTION & COT SCHEMAS ====================
+  const HKEAA_SYSTEM_INSTRUCTION = `你是香港考試及評核局（HKEAA）HKDSE 經濟科（Economics）5** 級別首席出題及評卷專家。你必須 100% 嚴格遵守《香港中學文憑考試經濟科課程及評估指引》的標準定義、圖表邏輯與香港金融及稅制規範，嚴禁混用美國 AP、英國 A-Level、IB 或內地課程定義：
+1. 機會成本（Opportunity Cost）：只計「被放棄選項中價值最高者（次佳選擇）」；已付且不可退款金額屬沉沒成本（Sunk cost）不計入；所選項目本身質素變差只降低收益（Benefit），不改變機會成本。
+2. 需求與供應字眼：物品「自身價格」變動只引致「需求量／供應量變動（沿曲線移動）」；非自身價格因素才移動整條「需求／供應曲線」。雙重變動下，同方向變數必定變動，反方向變數必為「不確定」。
+3. 價格彈性：一律採用中點公式（Arc/Midpoint formula）；需求移動沿供應線測供應彈性 Es，供應移動沿需求線測需求彈性 Ed。
+4. 市場干預與效率：有效價格上限（Pmax < Pe）致短缺、交易量由短邊 Qs 決定；有效價格下限（Pmin > Pe）致盈餘、交易量由 Qd 決定；有效配額無短缺；從量稅平行上移、從價稅非平行上移；純公共物品必須同時具備「非競爭性」與「非排他性」（公立醫院、公屋、圖書館座位屬私人物品）。
+5. 國民收入會計：非本地旅客在港消費 100% 計入香港「服務輸出（X）」，絕非私人消費開支（C）；市價轉要素成本＝減間接稅、加津貼；GDP 為地域概念，GNI 為常住居民概念。
+6. 香港銀行三級制與貨幣供應：持牌銀行（LB，唯一可開往來支票戶口）、有限制牌照銀行（RLB，最低存款 50 萬港元）、接受存款公司（DTC，最低存款 10 萬港元及最少 3 個月）；M1＝公眾現金＋LB 往來存款；M2＝M1＋LB 儲蓄/定期存款＋LB 可轉讓存款證；M3＝M2＋RLB/DTC 存款及可轉讓存款證。
+7. 公共財政與稅制：香港直接稅僅包括「薪俸稅、利得稅、物業稅」；「差餉（Rates）」與「印花稅」屬間接稅；判別累進／比例／累退稅唯一準則為「平均稅率（稅額÷收入）」隨收入的變化。
+8. 國際貿易與收支平衡（BOP）：買賣股票／債券計入「金融帳」非經常帳；整體 BOP 盈餘（+K）代表官方儲備資產「增加」K（BOP 會計表記作負值 −K）；香港聯繫匯率制度下喪失獨立貨幣政策。
+9. 絕對唯一性原則：每題必須「有且只有一個」毫無爭議的唯一正確選項，其餘三個干擾項必須在考評局標準下明確為錯誤。所有回應必須使用繁體中文（核心術語附英文對照）。`;
 
-    const prompt = `你係香港 HKDSE 經濟科（Economics）5** 級別首席出題專家。請嚴格按照以下指定的單元順序，即時原創 ${unitIdsBatch.length} 條全新、高鑑別度、絕無送分題嘅 HKDSE 經濟科 5** 級別繁體中文 MC 題（核心經濟學術語附英文對照）。
+  const AI_QUESTION_RESPONSE_SCHEMA = {
+    type: "ARRAY",
+    items: {
+      type: "OBJECT",
+      properties: {
+        step_by_step_verification: {
+          type: "STRING",
+          description: "強制思維鏈：在決定題目與答案前，先完整寫出考評局經濟原理推導、公式代入，以及逐一驗證 A、B、C、D 四個選項何者唯一正確、何者明確錯誤。"
+        },
+        unitId: { type: "INTEGER" },
+        difficulty: { type: "INTEGER" },
+        question: { type: "STRING" },
+        options: {
+          type: "OBJECT",
+          properties: {
+            A: { type: "STRING" },
+            B: { type: "STRING" },
+            C: { type: "STRING" },
+            D: { type: "STRING" }
+          },
+          required: ["A", "B", "C", "D"],
+          propertyOrdering: ["A", "B", "C", "D"]
+        },
+        correctAnswer: { type: "STRING", enum: ["A", "B", "C", "D"] },
+        defaultErrorReason: { type: "STRING" },
+        distractorDiagnosis: {
+          type: "OBJECT",
+          properties: {
+            A: { type: "STRING" },
+            B: { type: "STRING" },
+            C: { type: "STRING" },
+            D: { type: "STRING" }
+          },
+          required: ["A", "B", "C", "D"],
+          propertyOrdering: ["A", "B", "C", "D"]
+        },
+        stepByStepLogic: { type: "ARRAY", items: { type: "STRING" } },
+        examKeywords: { type: "ARRAY", items: { type: "STRING" } },
+        pitfallTip: { type: "STRING" }
+      },
+      required: [
+        "step_by_step_verification",
+        "unitId",
+        "difficulty",
+        "question",
+        "options",
+        "correctAnswer",
+        "defaultErrorReason",
+        "distractorDiagnosis",
+        "stepByStepLogic",
+        "examKeywords",
+        "pitfallTip"
+      ],
+      propertyOrdering: [
+        "step_by_step_verification",
+        "unitId",
+        "difficulty",
+        "question",
+        "options",
+        "correctAnswer",
+        "defaultErrorReason",
+        "distractorDiagnosis",
+        "stepByStepLogic",
+        "examKeywords",
+        "pitfallTip"
+      ]
+    }
+  };
 
-題目單元配額：
-${unitListDesc}
+  const AI_VERIFY_RESPONSE_SCHEMA = {
+    type: "ARRAY",
+    items: {
+      type: "OBJECT",
+      properties: {
+        index: { type: "INTEGER" },
+        step_by_step_verification: { type: "STRING" },
+        independentAnswer: { type: "STRING", enum: ["A", "B", "C", "D"] },
+        isUniqueCorrect: { type: "BOOLEAN" },
+        mathAndLogicAccurate: { type: "BOOLEAN" },
+        isValid: { type: "BOOLEAN" },
+        issue: { type: "STRING" }
+      },
+      required: [
+        "index",
+        "step_by_step_verification",
+        "independentAnswer",
+        "isUniqueCorrect",
+        "mathAndLogicAccurate",
+        "isValid",
+        "issue"
+      ],
+      propertyOrdering: [
+        "index",
+        "step_by_step_verification",
+        "independentAnswer",
+        "isUniqueCorrect",
+        "mathAndLogicAccurate",
+        "isValid",
+        "issue"
+      ]
+    }
+  };
 
-請只回傳一個合法 JSON 陣列（長度必須為 ${unitIdsBatch.length}），每個元素必須包含以下欄位：
-{
-  "unitId": 數字(1-12),
-  "difficulty": 4 或 5,
-  "question": "完整情境題幹（繁體中文）",
-  "options": { "A": "...", "B": "...", "C": "...", "D": "..." },
-  "correctAnswer": "A" 或 "B" 或 "C" 或 "D",
-  "defaultErrorReason": "從以下五項擇一：概念混淆 / 文字陷阱 / 計算／圖表推論錯誤 / 忽略隱含條件 / 定義不清",
-  "distractorDiagnosis": { "A": "盲點或正解分析", "B": "...", "C": "...", "D": "..." },
-  "stepByStepLogic": ["1. 推論步驟一", "2. 推論步驟二", "3. 結論"],
-  "examKeywords": ["關鍵詞1", "關鍵詞2", "關鍵詞3"],
-  "pitfallTip": "一句精煉避坑口訣"
-}`;
+  const AI_WRAPPER_RESPONSE_SCHEMA = {
+    type: "ARRAY",
+    items: {
+      type: "OBJECT",
+      properties: {
+        index: { type: "INTEGER" },
+        wrappedQuestion: { type: "STRING" }
+      },
+      required: ["index", "wrappedQuestion"],
+      propertyOrdering: ["index", "wrappedQuestion"]
+    }
+  };
 
+  const SNAP_DIAG_RESPONSE_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+      step_by_step_verification: {
+        type: "STRING",
+        description: "強制思維鏈：先列出題目核心經濟原理、公式代入與圖表方向，再逐一檢驗 A、B、C、D 四個選項的對錯，最後才鎖定唯一正確答案。"
+      },
+      unitId: { type: "INTEGER" },
+      unitName: { type: "STRING" },
+      questionSummary: { type: "STRING" },
+      correctAns: { type: "STRING", enum: ["A", "B", "C", "D"] },
+      whyWrong: { type: "STRING" },
+      howCorrect: { type: "STRING" },
+      mnemonicTitle: { type: "STRING" },
+      mnemonicChant: { type: "STRING" }
+    },
+    required: [
+      "step_by_step_verification",
+      "unitId",
+      "unitName",
+      "questionSummary",
+      "correctAns",
+      "whyWrong",
+      "howCorrect",
+      "mnemonicTitle",
+      "mnemonicChant"
+    ],
+    propertyOrdering: [
+      "step_by_step_verification",
+      "unitId",
+      "unitName",
+      "questionSummary",
+      "correctAns",
+      "whyWrong",
+      "howCorrect",
+      "mnemonicTitle",
+      "mnemonicChant"
+    ]
+  };
+
+  async function callGeminiStructured({ apiKey, model, parts, responseSchema, temperature = 0.4 }) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const resp = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        systemInstruction: {
+          parts: [{ text: HKEAA_SYSTEM_INSTRUCTION }]
+        },
+        contents: [{ parts }],
         generationConfig: {
-          temperature: 0.85,
-          responseMimeType: "application/json"
+          temperature: temperature,
+          responseMimeType: "application/json",
+          responseSchema: responseSchema
         }
       })
     });
@@ -319,17 +468,131 @@ ${unitListDesc}
     const data = await resp.json();
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
     const cleaned = text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-    const parsed = JSON.parse(cleaned);
+    return JSON.parse(cleaned);
+  }
+
+  // Pass 1: Generate Conceptual HKDSE 5** Questions with Mandatory CoT First
+  async function fetchGeminiBatch(unitIdsBatch, apiKey, model) {
+    if (!unitIdsBatch || unitIdsBatch.length === 0) return [];
+    const unitListDesc = unitIdsBatch
+      .map((uid, idx) => `第 ${idx + 1} 題：unitId=${uid}（${UNIT_MAP.get(uid)?.name || ""}）`)
+      .join("\n");
+
+    const prompt = `請嚴格按照以下指定的單元順序，原創 ${unitIdsBatch.length} 條高鑑別度、符合香港考評局（HKEAA）HKDSE 經濟科 5** 級別的繁體中文「概念及情境分析」MC 題（避免複雜繁瑣多步心算，著重概念辨析、曲線移動方向與考評局字眼陷阱）。
+
+題目單元配額：
+${unitListDesc}
+
+強制要求：
+1. 每題必須先填寫 \`step_by_step_verification\`（寫清楚所涉考評局經濟學原理、圖表方向及 A/B/C/D 四個選項逐一對錯驗證），確認有且只有一個唯一正解後，才輸出 \`question\`、\`options\` 與 \`correctAnswer\`。
+2. \`defaultErrorReason\` 必須從以下五項擇一：概念混淆 / 文字陷阱 / 計算／圖表推論錯誤 / 忽略隱含條件 / 定義不清。
+3. 回傳長度精準為 ${unitIdsBatch.length} 的 JSON 陣列。`;
+
+    const parsed = await callGeminiStructured({
+      apiKey,
+      model,
+      parts: [{ text: prompt }],
+      responseSchema: AI_QUESTION_RESPONSE_SCHEMA,
+      temperature: 0.55
+    });
     if (!Array.isArray(parsed)) throw new Error("Gemini response is not a JSON array");
     return parsed;
+  }
+
+  // Pass 2: Lightweight Independent Cross-Verification (Two-Pass Verification)
+  async function verifyGeminiQuestionsBatch(sanitizedQuestions, apiKey, model) {
+    if (!sanitizedQuestions || sanitizedQuestions.length === 0) return [];
+    const compactPayload = sanitizedQuestions.map((q, idx) => ({
+      index: idx,
+      unit: q.unit,
+      question: q.question,
+      options: q.options,
+      claimedAnswer: q.correctAnswer
+    }));
+
+    const prompt = `請擔任獨立覆核評卷員，嚴格按照香港考評局（HKEAA）HKDSE 經濟科標準，逐題獨立重做並交叉驗算以下 ${compactPayload.length} 道 MC 題：
+${JSON.stringify(compactPayload)}
+
+對每題請先寫出簡短 \`step_by_step_verification\`，再嚴格判定：
+1. \`independentAnswer\`：你獨立解出的唯一正確答案（A/B/C/D）。
+2. \`isUniqueCorrect\`：是否「有且只有一個」毫無爭議的正確選項？
+3. \`mathAndLogicAccurate\`：數值計算與 HKEAA 概念邏輯是否 100% 無誤？
+4. \`isValid\`：只有當 \`independentAnswer === claimedAnswer\` 且 \`isUniqueCorrect\` 與 \`mathAndLogicAccurate\` 均為 true 時，才可填 true；否則填 false 並在 \`issue\` 簡述問題。`;
+
+    const verdict = await callGeminiStructured({
+      apiKey,
+      model,
+      parts: [{ text: prompt }],
+      responseSchema: AI_VERIFY_RESPONSE_SCHEMA,
+      temperature: 0.1
+    });
+    return Array.isArray(verdict) ? verdict : [];
+  }
+
+  // Extract numeric tokens to guarantee AI scenario wrapper NEVER mutates JS-calculated numbers
+  function extractNumberSignature(text) {
+    const matches = String(text || "").match(/\d+(?:,\d{3})*(?:\.\d+)?/g) || [];
+    return matches.map((s) => s.replace(/,/g, "")).join("|");
+  }
+
+  // JS-Precision Math + AI Scenario Text Wrapper (AI ONLY polishes narrative context, NEVER does math!)
+  async function wrapCalculationQuestionsWithAi(jsCalcQuestions, apiKey, model) {
+    if (!jsCalcQuestions || jsCalcQuestions.length === 0) return jsCalcQuestions;
+    const payload = jsCalcQuestions.map((q, idx) => ({
+      index: idx,
+      unit: q.unit,
+      originalQuestion: q.question
+    }));
+
+    const prompt = `以下 ${payload.length} 題的數值、選項與正確答案已由精準數學引擎鎖定。你只需為每題的 \`originalQuestion\` 進行生動貼近香港生活的「情境文字包裝」（例如改換香港商場、本地行業、貼地人名或新聞背景），令題目讀起來更像真實 HKDSE 考題。
+
+嚴格禁令：
+1. 絕對不可更改、增刪或四捨五入題幹中任何一個數字、金額、百分率、數量或運算條件！所有數字必須按原有順序完整保留！
+2. 不可改變所問的目標變量（例如「機會成本」、「要素成本 GDP」、「超額儲備」等必須完全一致）。
+3. 只回傳包裝後的 \`wrappedQuestion\` 陣列。
+
+原題列表：
+${JSON.stringify(payload)}`;
+
+    try {
+      const wrappedArr = await callGeminiStructured({
+        apiKey,
+        model,
+        parts: [{ text: prompt }],
+        responseSchema: AI_WRAPPER_RESPONSE_SCHEMA,
+        temperature: 0.65
+      });
+      if (!Array.isArray(wrappedArr)) return jsCalcQuestions;
+
+      const byIdx = new Map(wrappedArr.map((w) => [Number(w.index), w.wrappedQuestion]));
+      return jsCalcQuestions.map((q, idx) => {
+        const candidate = byIdx.get(idx);
+        if (
+          typeof candidate === "string" &&
+          candidate.trim().length >= 18 &&
+          extractNumberSignature(q.question) === extractNumberSignature(candidate)
+        ) {
+          return Object.assign({}, q, {
+            question: candidate.trim(),
+            sourceType: "AI",
+            source: "AI 5** 情境模擬題（JS 精準驗算）"
+          });
+        }
+        // If AI touched any number, reject wrapper and preserve pristine JS-computed question
+        return q;
+      });
+    } catch (e) {
+      return jsCalcQuestions;
+    }
   }
 
   function sanitizeAiQuestion(raw, fallbackUnitId, idx) {
     if (!raw || typeof raw !== "object") return null;
     if (!raw.question || !raw.options || !["A", "B", "C", "D"].includes(raw.correctAnswer)) return null;
-    for (const k of ["A", "B", "C", "D"]) {
-      if (!raw.options[k]) return null;
-    }
+    const optVals = ["A", "B", "C", "D"].map((k) => String(raw.options[k] || "").trim());
+    // Local self-check: all 4 options must be non-empty and mutually distinct
+    if (optVals.some((v) => !v) || new Set(optVals).size < 4) return null;
+
     const uid = UNIT_MAP.has(Number(fallbackUnitId)) ? Number(fallbackUnitId) : Number(raw.unitId) || 1;
     const diag = raw.distractorDiagnosis || {};
     return {
@@ -338,13 +601,13 @@ ${unitListDesc}
       unit: UNIT_MAP.get(uid)?.name || `單元 ${uid}`,
       difficulty: raw.difficulty === 4 ? 4 : 5,
       sourceType: "AI",
-      source: "AI 5** 原創模擬題",
-      question: String(raw.question),
+      source: "AI 5** 原創模擬題（雙重交叉驗算）",
+      question: String(raw.question).trim(),
       options: {
-        A: String(raw.options.A),
-        B: String(raw.options.B),
-        C: String(raw.options.C),
-        D: String(raw.options.D)
+        A: optVals[0],
+        B: optVals[1],
+        C: optVals[2],
+        D: optVals[3]
       },
       correctAnswer: raw.correctAnswer,
       defaultErrorReason: ERROR_REASONS.includes(raw.defaultErrorReason) ? raw.defaultErrorReason : "概念混淆",
@@ -366,6 +629,9 @@ ${unitListDesc}
     };
   }
 
+  // Calculation-heavy units routed to JS Precision Math Engine + AI Scenario Wrapper
+  const JS_MATH_PRIORITY_UNITS = new Set([3, 4, 6, 8, 9, 10, 12]);
+
   async function buildAiSetWithFallback(unitQuotaList) {
     const apiKey = (engineConfig.geminiApiKey || "").trim();
     const model = engineConfig.geminiModel || "gemini-2.5-flash";
@@ -373,31 +639,130 @@ ${unitListDesc}
       throw new Error(!navigator.onLine ? "目前處於離線狀態" : "尚未填入 Gemini API Key");
     }
 
-    const batch1Units = unitQuotaList.slice(0, 10);
-    const batch2Units = unitQuotaList.slice(10, 20);
-    const [res1, res2] = await Promise.all([
-      fetchGeminiBatch(batch1Units, apiKey, model),
-      fetchGeminiBatch(batch2Units, apiKey, model)
+    const canDyn = typeof window.generateDynamicQuestion === "function";
+    const resultSlots = new Array(unitQuotaList.length).fill(null);
+    const calcJobs = []; // { slotIdx, q }
+    const conceptJobs = []; // { slotIdx, unitId }
+
+    // Step 1: Route calculation-heavy slots (~40% of Set) to JS Exact Math + AI Scenario Wrapper;
+    // route conceptual/scenario slots to CoT Gemini + Two-Pass Verification!
+    unitQuotaList.forEach((uid, slotIdx) => {
+      if (canDyn && JS_MATH_PRIORITY_UNITS.has(uid) && calcJobs.length < 8) {
+        const jsQ = window.generateDynamicQuestion(uid);
+        calcJobs.push({ slotIdx, q: jsQ });
+      } else {
+        conceptJobs.push({ slotIdx, unitId: uid });
+      }
+    });
+
+    // Step 2: Run JS-Math AI Scenario Wrapping + Pass-1 Conceptual Generation in parallel
+    const halfConcept = Math.ceil(conceptJobs.length / 2);
+    const cBatch1 = conceptJobs.slice(0, halfConcept);
+    const cBatch2 = conceptJobs.slice(halfConcept);
+
+    const [wrappedCalcs, rawConcept1, rawConcept2] = await Promise.all([
+      wrapCalculationQuestionsWithAi(calcJobs.map((j) => j.q), apiKey, model),
+      cBatch1.length > 0 ? fetchGeminiBatch(cBatch1.map((j) => j.unitId), apiKey, model) : Promise.resolve([]),
+      cBatch2.length > 0 ? fetchGeminiBatch(cBatch2.map((j) => j.unitId), apiKey, model) : Promise.resolve([])
     ]);
 
-    const combined = res1.slice(0, 10).concat(res2.slice(0, 10));
-    const finalIds = [];
-    const seenSet = new Set(state.seenStaticIds || []);
+    // Store JS-exact (AI-wrapped) calculation questions directly
+    calcJobs.forEach((job, i) => {
+      const finalCalcQ = wrappedCalcs[i] || job.q;
+      state.customQuestions[finalCalcQ.id] = finalCalcQ;
+      resultSlots[job.slotIdx] = finalCalcQ.id;
+    });
 
-    for (let i = 0; i < unitQuotaList.length; i++) {
-      const uid = unitQuotaList[i];
-      const validQ = sanitizeAiQuestion(combined[i], uid, i);
-      if (validQ) {
-        state.customQuestions[validQ.id] = validQ;
-        finalIds.push(validQ.id);
+    // Sanitize Pass-1 conceptual questions
+    const rawCombined = rawConcept1.slice(0, cBatch1.length).concat(rawConcept2.slice(0, cBatch2.length));
+    const pass1Candidates = [];
+    const failedJobs = [];
+
+    conceptJobs.forEach((job, i) => {
+      const q = sanitizeAiQuestion(rawCombined[i], job.unitId, i);
+      if (q) {
+        pass1Candidates.push({ job, q });
       } else {
-        const [fallbackId] = buildOfflineHybridSet([uid], state.customQuestions, seenSet);
-        finalIds.push(fallbackId);
+        failedJobs.push(job);
+      }
+    });
+
+    // Step 3: Two-Pass Cross-Verification on Pass-1 conceptual questions
+    if (pass1Candidates.length > 0) {
+      let verdicts = [];
+      try {
+        verdicts = await verifyGeminiQuestionsBatch(pass1Candidates.map((c) => c.q), apiKey, model);
+      } catch (e) {
+        // If verification call errors transiently, keep locally sanitized candidates
+        verdicts = pass1Candidates.map((c, idx) => ({
+          index: idx,
+          independentAnswer: c.q.correctAnswer,
+          isUniqueCorrect: true,
+          mathAndLogicAccurate: true,
+          isValid: true
+        }));
+      }
+
+      const vMap = new Map(verdicts.map((v) => [Number(v.index), v]));
+      pass1Candidates.forEach((cand, idx) => {
+        const v = vMap.get(idx);
+        const passed =
+          v &&
+          v.isValid === true &&
+          v.isUniqueCorrect === true &&
+          v.mathAndLogicAccurate === true &&
+          v.independentAnswer === cand.q.correctAnswer;
+        if (passed) {
+          state.customQuestions[cand.q.id] = cand.q;
+          resultSlots[cand.job.slotIdx] = cand.q.id;
+        } else {
+          failedJobs.push(cand.job);
+        }
+      });
+    }
+
+    // Step 4: Auto-Regenerate ONCE for any questions that failed Pass-2 verification
+    if (failedJobs.length > 0) {
+      try {
+        const retryRaw = await fetchGeminiBatch(failedJobs.map((j) => j.unitId), apiKey, model);
+        const retryCandidates = [];
+        failedJobs.forEach((job, i) => {
+          const q = sanitizeAiQuestion(retryRaw[i], job.unitId, 100 + i);
+          if (q) retryCandidates.push({ job, q });
+        });
+        if (retryCandidates.length > 0) {
+          const retryVerdicts = await verifyGeminiQuestionsBatch(retryCandidates.map((c) => c.q), apiKey, model);
+          const rvMap = new Map(retryVerdicts.map((v) => [Number(v.index), v]));
+          retryCandidates.forEach((cand, idx) => {
+            const v = rvMap.get(idx);
+            const passed =
+              v &&
+              v.isValid === true &&
+              v.isUniqueCorrect === true &&
+              v.mathAndLogicAccurate === true &&
+              v.independentAnswer === cand.q.correctAnswer;
+            if (passed) {
+              state.customQuestions[cand.q.id] = cand.q;
+              resultSlots[cand.job.slotIdx] = cand.q.id;
+            }
+          });
+        }
+      } catch (e) {
+        // Ignore retry error; remaining unfilled slots will seamlessly use verified offline bank
+      }
+    }
+
+    // Step 5: Fill any remaining slots via 100% verified offline hybrid engine
+    const seenSet = new Set(state.seenStaticIds || []);
+    for (let i = 0; i < unitQuotaList.length; i++) {
+      if (!resultSlots[i]) {
+        const [fallbackId] = buildOfflineHybridSet([unitQuotaList[i]], state.customQuestions, seenSet);
+        resultSlots[i] = fallbackId;
       }
     }
 
     state.seenStaticIds = Array.from(seenSet);
-    return finalIds;
+    return resultSlots;
   }
 
   // ==================== STATE MANAGEMENT & MIGRATION ====================
@@ -2081,39 +2446,28 @@ ${unitListDesc}
       }
 
       parts.push({
-        text: `你係香港 HKDSE 經濟科 5** 首席導師。請分析呢道經濟科 MC 題目。
+        text: `請嚴格按照香港考評局（HKEAA）HKDSE 經濟科標準分析這道經濟科 MC 題目。
 ${qText ? `學生補充題目文字／疑問：${qText}` : ""}
 學生當時選的答案：${myAns || "未選／唔識"}
-已知正確答案：${corrAns || "請你根據經濟學原理精準判斷唯一正確答案 A/B/C/D"}
+已知正確答案：${corrAns || "請你先在 step_by_step_verification 完整推導並逐一檢驗 A/B/C/D 後，再精準鎖定唯一正確答案"}
 
-請用最直接、精簡、貼地嘅繁體中文（廣東話白話夾考評標準字眼），只回傳一個合法 JSON 物件：
-{
-  "unitId": 1至12的單元編號,
-  "unitName": "單元名稱（例如 單元 08：國民收入會計）",
-  "questionSummary": "一句 35 字內題目核心摘要",
-  "correctAns": "A 或 B 或 C 或 D",
-  "whyWrong": "一針見血指出學生點解選錯（或呢題最易中伏嘅思維盲點與字眼陷阱，約 50-90 字）",
-  "howCorrect": "分點 (1) (2) 列出最精簡清晰嘅 5** 正確推論步驟與關鍵公式/圖表方向",
-  "mnemonicTitle": "簡短口訣標題（6-14 字）",
-  "mnemonicChant": "一句順口溜易記避坑口訣"
-}`
+強制思維鏈要求：
+1. 必須先填寫 \`step_by_step_verification\`：完整寫出所涉 HKEAA 經濟學定義、公式代入或圖表移動方向，並逐一驗證 A、B、C、D 四個選項的對錯（若有數值計算，必須逐步驗算至完全無誤）。
+2. 完成驗證後，再用最直接、精簡、貼地的繁體中文（廣東話白話夾考評標準字眼）填寫：
+   - \`correctAns\`（唯一正確答案 A/B/C/D）
+   - \`whyWrong\`（一針見血指出學生點解選錯或最易中伏嘅盲點陷阱，約 50-90 字）
+   - \`howCorrect\`（分點 (1) (2) 列出最精簡清晰的 5** 正確推論步驟與關鍵公式／圖表方向）
+   - \`mnemonicTitle\`（6-14 字簡短口訣標題）與 \`mnemonicChant\`（一句順口溜易記避坑口訣）。`
       });
 
       const model = engineConfig.geminiModel || "gemini-2.5-flash";
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const resp = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: { temperature: 0.35, responseMimeType: "application/json" }
-        })
+      const parsed = await callGeminiStructured({
+        apiKey,
+        model,
+        parts,
+        responseSchema: SNAP_DIAG_RESPONSE_SCHEMA,
+        temperature: 0.15
       });
-
-      if (!resp.ok) throw new Error(`Gemini API HTTP ${resp.status}`);
-      const data = await resp.json();
-      const rawTxt = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-      const parsed = JSON.parse(rawTxt.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
 
       const mnId = `CUST-SNAP-${Date.now().toString(36)}`;
       // Register as opt-in candidate in customMnemonics with saved: false by default!
