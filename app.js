@@ -973,7 +973,7 @@ ${JSON.stringify(payload)}`;
     showToast(`📅 已進入「到期錯題清零特訓」（共 ${batch.length} 題，連續答對 2 次自動升級已掌握）！`);
   }
 
-  // ==================== 80s PACE TIMER ENGINE ====================
+  // ==================== 80s PACE TIMER ENGINE (CUMULATIVE ACROSS JUMPS) ====================
   function stopQuestionTimer() {
     if (questionTimerId) {
       clearInterval(questionTimerId);
@@ -981,7 +981,22 @@ ${JSON.stringify(payload)}`;
     }
   }
 
-  function updateLiveTimerBadge(elapsedSec, isAnswered) {
+  function flushCurrentQuestionElapsed() {
+    const session = state.activeSession;
+    if (!session || session.completed || !currentTrackQId) return 0;
+    if (!session.timeAccumulated) session.timeAccumulated = {};
+    const delta = Math.max(0, Math.round((Date.now() - questionActiveStartMs) / 1000));
+    const prev = Number(session.timeAccumulated[currentTrackQId] || session.answers?.[currentTrackQId]?.timeSpentSeconds || 0);
+    const total = prev + delta;
+    session.timeAccumulated[currentTrackQId] = total;
+    if (session.answers && session.answers[currentTrackQId]) {
+      session.answers[currentTrackQId].timeSpentSeconds = Math.max(1, total);
+    }
+    questionActiveStartMs = Date.now();
+    return total;
+  }
+
+  function updateLiveTimerBadge(elapsedSec) {
     const timerEl = document.getElementById("quiz-live-timer");
     if (!timerEl) return;
     if (!state.timedModeEnabled) {
@@ -989,40 +1004,35 @@ ${JSON.stringify(payload)}`;
       return;
     }
     timerEl.hidden = false;
-    if (isAnswered) {
-      timerEl.classList.toggle("overtime", elapsedSec > TARGET_PACE_SEC);
-      timerEl.textContent =
-        elapsedSec > TARGET_PACE_SEC
-          ? `⚠️ 本題耗時 ${elapsedSec} 秒（超時 ${elapsedSec - TARGET_PACE_SEC}s）`
-          : `⏱️ 本題耗時 ${elapsedSec} 秒`;
-      return;
-    }
-
     const remain = TARGET_PACE_SEC - elapsedSec;
     if (remain >= 0) {
       timerEl.classList.remove("overtime");
-      timerEl.textContent = `⏱️ 倒數 ${formatMMSS(remain)}`;
+      timerEl.textContent = `⏱️ 倒數 ${formatMMSS(remain)}（累計 ${elapsedSec}s）`;
     } else {
       const over = elapsedSec - TARGET_PACE_SEC;
       timerEl.classList.add("overtime");
-      timerEl.textContent = `⚠️ 超時 +${formatMMSS(over)}（共 ${elapsedSec}s）`;
+      timerEl.textContent = `⚠️ 超時 +${formatMMSS(over)}（累計 ${elapsedSec}s）`;
     }
   }
 
   function startOrSyncQuestionTimer(qId, existingAns) {
     stopQuestionTimer();
-    if (existingAns) {
-      currentTrackQId = qId;
-      updateLiveTimerBadge(existingAns.timeSpentSeconds || 0, true);
-      return;
+    const session = state.activeSession;
+    if (!session || session.completed) return;
+    if (!session.timeAccumulated) session.timeAccumulated = {};
+    if (typeof session.timeAccumulated[qId] !== "number") {
+      session.timeAccumulated[qId] = existingAns?.timeSpentSeconds || 0;
     }
+
     if (currentTrackQId !== qId) {
       currentTrackQId = qId;
       questionActiveStartMs = Date.now();
     }
+
     const tick = () => {
-      const elapsed = Math.max(1, Math.round((Date.now() - questionActiveStartMs) / 1000));
-      updateLiveTimerBadge(elapsed, false);
+      const base = Number(session.timeAccumulated[qId] || 0);
+      const liveDelta = Math.max(0, Math.round((Date.now() - questionActiveStartMs) / 1000));
+      updateLiveTimerBadge(base + liveDelta);
     };
     tick();
     questionTimerId = setInterval(tick, 1000);
@@ -1284,6 +1294,69 @@ ${JSON.stringify(payload)}`;
     return `${SOURCE_LABELS[q.sourceType] || q.sourceType} · ${q.source}`;
   }
 
+  function renderQuestionNavigator() {
+    const navBar = document.getElementById("question-nav-bar");
+    const session = state.activeSession;
+    if (!navBar) return;
+    if (!session || session.completed || isGeneratingAiSet) {
+      navBar.hidden = true;
+      return;
+    }
+    navBar.hidden = false;
+    const total = session.questionIds.length;
+    navBar.style.setProperty("--q-cols", String(Math.min(20, Math.max(5, total))));
+
+    navBar.innerHTML = session.questionIds
+      .map((qId, i) => {
+        const ans = session.answers && session.answers[qId];
+        const isFlagged = Boolean(session.flagged && session.flagged[qId]);
+        const isCurrent = i === session.currentIndex;
+        let cls = "q-nav-item";
+        if (ans) {
+          if (state.timedModeEnabled) {
+            cls += " ans-timed-done";
+          } else {
+            cls += ans.isCorrect ? " ans-correct" : " ans-wrong";
+          }
+        }
+        if (isCurrent) cls += " is-current";
+        const statusTitle = ans
+          ? state.timedModeEnabled
+            ? `第 ${i + 1} 題（已作答：${ans.selected}）`
+            : `第 ${i + 1} 題（${ans.isCorrect ? "答對" : "答錯"}：${ans.selected}）`
+          : `第 ${i + 1} 題（未作答）`;
+
+        return `
+          <button type="button" class="${cls}" data-jump-idx="${i}" title="${escapeHtml(statusTitle)}">
+            <span>${i + 1}</span>
+            ${isFlagged ? `<span class="q-nav-flag-dot" aria-label="已標記猶豫">🚩</span>` : ""}
+          </button>
+        `;
+      })
+      .join("");
+
+    navBar.querySelectorAll(".q-nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetIdx = Number(btn.dataset.jumpIdx);
+        if (!Number.isNaN(targetIdx) && targetIdx !== session.currentIndex) {
+          jumpToQuestion(targetIdx);
+        }
+      });
+    });
+  }
+
+  function jumpToQuestion(targetIdx) {
+    const session = state.activeSession;
+    if (!session || session.completed) return;
+    const clamped = Math.max(0, Math.min(session.questionIds.length - 1, targetIdx));
+    flushCurrentQuestionElapsed();
+    stopQuestionTimer();
+    session.currentIndex = clamped;
+    currentTrackQId = null;
+    saveState();
+    renderQuizView(true);
+  }
+
   function renderQuizView(animateSlide = false) {
     const session = state.activeSession;
     const quizStage = document.getElementById("quiz-stage");
@@ -1295,6 +1368,7 @@ ${JSON.stringify(payload)}`;
     const exitDrillBtn = document.getElementById("btn-exit-drill");
 
     renderTopicFilter();
+    renderQuestionNavigator();
 
     if (isGeneratingAiSet) {
       stopQuestionTimer();
@@ -1361,9 +1435,12 @@ ${JSON.stringify(payload)}`;
       exitDrillBtn.hidden = true;
     }
 
-    progressLabel.textContent = `第 ${idx + 1} / ${total} 題`;
-    liveScore.textContent = `正確：${correctSoFar} ｜ 錯題：${wrongSoFar}`;
-    const pct = Math.round(((idx + (session.answers[qId] ? 1 : 0)) / total) * 100);
+    const answeredCount = answeredList.length;
+    progressLabel.textContent = `第 ${idx + 1} / ${total} 題（已作答 ${answeredCount}/${total}）`;
+    liveScore.textContent = state.timedModeEnabled
+      ? `已作答：${answeredCount}/${total}（交卷後揭曉對錯）`
+      : `正確：${correctSoFar} ｜ 錯題：${wrongSoFar}`;
+    const pct = Math.round((answeredCount / total) * 100);
     progressFill.style.width = `${Math.max(5, pct)}%`;
 
     if (!session.flagged) session.flagged = {};
@@ -1371,6 +1448,8 @@ ${JSON.stringify(payload)}`;
     const existingAns = session.answers[qId];
     const isAnswered = Boolean(existingAns);
     const isLastQuestion = idx === total - 1;
+    const allAnswered = answeredCount >= total;
+    const showInstantFeedback = isAnswered && !state.timedModeEnabled;
 
     startOrSyncQuestionTimer(qId, existingAns);
 
@@ -1379,16 +1458,24 @@ ${JSON.stringify(payload)}`;
         let cls = "option-btn";
         let mark = "";
         if (isAnswered) {
-          if (letter === q.correctAnswer) {
-            cls += " is-correct";
-            mark = "✓";
-          } else if (letter === existingAns.selected) {
-            cls += " is-wrong";
-            mark = "✗";
+          if (state.timedModeEnabled) {
+            if (letter === existingAns.selected) {
+              cls += " is-timed-selected";
+              mark = "●";
+            }
+          } else {
+            if (letter === q.correctAnswer) {
+              cls += " is-correct";
+              mark = "✓";
+            } else if (letter === existingAns.selected) {
+              cls += " is-wrong";
+              mark = "✗";
+            }
           }
         }
+        // Keep options clickable before formal submission so user can freely revise answers!
         return `
-          <button class="${cls}" data-option="${letter}" ${isAnswered ? "disabled" : ""}>
+          <button class="${cls}" data-option="${letter}">
             <span class="option-letter">${letter}</span>
             <span class="option-text">${escapeHtml(q.options[letter])}</span>
             <span class="option-mark">${mark}</span>
@@ -1398,30 +1485,18 @@ ${JSON.stringify(payload)}`;
       .join("");
 
     let explanationHtml = "";
-    if (isAnswered) {
+    if (showInstantFeedback) {
       const ok = existingAns.isCorrect;
       const chosenDiagnosis = q.distractorDiagnosis[existingAns.selected] || "";
       const matchedMn = findBestMnemonicForQuestion(q);
 
-      const nextBtnText = isLastQuestion
-        ? session.mode === "drill"
-          ? "完成 10 題弱項加練並結算"
-          : session.mode === "srs"
-          ? "完成到期錯題清零並檢視成果 📅"
-          : session.mode === "traps50"
-          ? "完成高頻陷阱衝刺並生成錯題簿 🔥"
-          : session.mode === "custom"
-          ? `完成專項特訓 Set #${session.setNumber} 並生成錯題簿 📒`
-          : "完成本 Set 並生成錯題簿 📒"
-        : "下一題 →";
-
       let verdictNote = "";
       if (ok && isFlagged) {
-        verdictNote = "✓ 雖然答對，但你點亮了「🚩 靠撞/猶豫」— 結算時將強制收錄入錯題簿鞏固概念！";
+        verdictNote = "✓ 雖然答對，但你點亮了「🚩 靠撞/猶豫」— 正式交卷時將強制收錄入錯題簿！";
       } else if (ok) {
-        verdictNote = `✓ 答對！5** 思維精準到位（耗時 ${existingAns.timeSpentSeconds || 1} 秒）`;
+        verdictNote = `✓ 答對！5** 思維精準到位（本題累計耗時 ${existingAns.timeSpentSeconds || 1} 秒）`;
       } else {
-        verdictNote = `✗ 答錯（你選了 ${existingAns.selected}，正確答案為 ${q.correctAnswer}）— 已自動收錄至錯題簿`;
+        verdictNote = `✗ 答錯（你選了 ${existingAns.selected}，正確答案為 ${q.correctAnswer}）— 交卷前可隨時改選其他選項`;
       }
 
       explanationHtml = `
@@ -1452,15 +1527,18 @@ ${JSON.stringify(payload)}`;
           <div class="exp-pitfall">💡 避坑口訣：${escapeHtml(q.pitfallTip)}</div>
 
           ${renderOptInMnemonicHTML(matchedMn)}
-
-          <div class="exp-actions">
-            <button class="${isLastQuestion ? "btn-success" : "btn-primary"}" id="btn-next-question">
-              ${nextBtnText}
-            </button>
-          </div>
         </div>
       `;
     }
+
+    const submitLabel =
+      session.mode === "drill"
+        ? "✅ 確認交卷並結算弱項加練"
+        : session.mode === "srs"
+        ? "✅ 確認交卷並更新 SRS 排程 📅"
+        : "✅ 確認交卷並生成本 Set 錯題簿與診斷報告";
+
+    const showSubmitBtn = isLastQuestion || allAnswered;
 
     quizStage.innerHTML = `
       <article class="question-card ${animateSlide ? "slide-in-right" : ""}" id="active-question-card">
@@ -1480,6 +1558,9 @@ ${JSON.stringify(payload)}`;
           <button type="button" class="flag-guess-btn ${isFlagged ? "flagged" : ""}" id="btn-flag-guess">
             ${isFlagged ? "🚩 已標記靠撞／猶豫（答對亦強制入錯題簿）" : "🚩 靠撞／猶豫（不確定時點亮）"}
           </button>
+          <span class="quiz-edit-hint">${
+            isAnswered ? "✏️ 正式交卷前可隨時點選其他選項修改答案" : "請點選 A / B / C / D 作答"
+          }</span>
         </div>
 
         <div class="options-list">
@@ -1487,6 +1568,25 @@ ${JSON.stringify(payload)}`;
         </div>
 
         ${explanationHtml}
+
+        <!-- Persistent Prev / Next / Formal Submit Footer -->
+        <div class="quiz-card-footer-nav">
+          <div class="quiz-nav-pair">
+            <button type="button" class="btn-secondary" id="btn-prev-question" ${idx === 0 ? "disabled" : ""}>
+              ⬅️ 上一題
+            </button>
+            ${
+              !isLastQuestion
+                ? `<button type="button" class="btn-primary" id="btn-next-question">下一題 ➡️</button>`
+                : ""
+            }
+          </div>
+          ${
+            showSubmitBtn
+              ? `<button type="button" class="btn-success" id="btn-submit-set">${submitLabel}</button>`
+              : ""
+          }
+        </div>
       </article>
     `;
 
@@ -1505,68 +1605,68 @@ ${JSON.stringify(payload)}`;
       });
     }
 
-    if (!isAnswered) {
-      quizStage.querySelectorAll(".option-btn").forEach((btn) => {
-        btn.addEventListener("click", () => handleAnswerSelect(q, btn.dataset.option, btn));
-      });
-    } else {
-      const nextBtn = document.getElementById("btn-next-question");
-      if (nextBtn) nextBtn.addEventListener("click", () => handleNextOrFinish());
+    // All options stay clickable before final submission so user can answer OR freely change answers
+    quizStage.querySelectorAll(".option-btn").forEach((btn) => {
+      btn.addEventListener("click", () => handleAnswerSelect(q, btn.dataset.option, btn));
+    });
+
+    const prevBtn = document.getElementById("btn-prev-question");
+    if (prevBtn && idx > 0) {
+      prevBtn.addEventListener("click", () => jumpToQuestion(idx - 1));
+    }
+
+    const nextBtn = document.getElementById("btn-next-question");
+    if (nextBtn) {
+      nextBtn.addEventListener("click", () => jumpToQuestion(idx + 1));
+    }
+
+    const submitBtn = document.getElementById("btn-submit-set");
+    if (submitBtn) {
+      submitBtn.addEventListener("click", () => handleConfirmFinalizeSet());
     }
   }
 
   function handleAnswerSelect(q, selectedLetter, clickedBtn) {
     const session = state.activeSession;
-    if (session.answers[q.id]) return;
+    if (session.completed) return;
 
-    stopQuestionTimer();
-    const elapsedSec = Math.max(1, Math.round((Date.now() - questionActiveStartMs) / 1000));
+    const prevAns = session.answers[q.id];
+    if (prevAns && prevAns.selected === selectedLetter) return;
+
+    // Accumulate elapsed thinking time (never reset to 0 when revising!)
+    const totalSec = Math.max(1, flushCurrentQuestionElapsed());
     const isCorrect = selectedLetter === q.correctAnswer;
     const isFlagged = Boolean(session.flagged && session.flagged[q.id]);
+    const wasRevision = Boolean(prevAns);
 
     session.answers[q.id] = {
       selected: selectedLetter,
       isCorrect: isCorrect,
-      timeSpentSeconds: elapsedSec,
+      timeSpentSeconds: totalSec,
       timestamp: Date.now()
     };
 
-    // Cumulative historical stats
-    if (!state.unitHistory) state.unitHistory = {};
-    if (!state.unitHistory[q.unitId]) state.unitHistory[q.unitId] = { total: 0, correct: 0 };
-    state.unitHistory[q.unitId].total += 1;
-    if (isCorrect) state.unitHistory[q.unitId].correct += 1;
+    saveState();
+    updateChrome();
 
-    // SRS progression when in SRS mode
-    if (session.mode === "srs") {
-      const prevStreak = state.srsQueue?.[q.id]?.streak || 0;
-      if (isCorrect && !isFlagged) {
-        const nextStreak = prevStreak + 1;
-        if (nextStreak >= 2) {
-          scheduleSrsForQuestion(q.id, "mastered");
-          showToast("🎉 連續答對 2 次！此題已自動升級為「已掌握」並移出到期隊列！");
+    if (wasRevision) {
+      if (!state.timedModeEnabled) {
+        if (!prevAns.isCorrect && isCorrect) {
+          showToast(`✏️ 已改選 ${selectedLetter}：本題已由錯轉對（計分板與待結算錯題清單已自動更新）`);
+        } else if (prevAns.isCorrect && !isCorrect) {
+          showToast(`✏️ 已改選 ${selectedLetter}：本題已轉為錯題（計分板與待結算錯題清單已自動更新）`);
         } else {
-          scheduleSrsForQuestion(q.id, "partial", 3 * DAY_MS);
-          state.srsQueue[q.id].streak = 1;
-          showToast("👍 答對第 1 次！狀態轉為「半懂」，將於 3 天後到期進行第 2 次確認。");
+          showToast(`✏️ 已更新本題選項為 ${selectedLetter}`);
         }
       } else {
-        scheduleSrsForQuestion(q.id, "unmastered", 1 * DAY_MS);
-        showToast("🔄 此題尚未穩固，已排程於 1 天後再次重溫！");
+        showToast(`✏️ 已將第 ${session.currentIndex + 1} 題答案修改為 ${selectedLetter}（耗時已累計至 ${totalSec} 秒）`);
       }
     }
 
-    if (session.mode === "cycle") {
-      state.cycleAnswers[q.id] = {
-        unitId: q.unitId,
-        isCorrect: isCorrect && !isFlagged,
-        selected: selectedLetter,
-        errorReason: isCorrect && isFlagged ? "靠運氣答對・概念未穩" : q.defaultErrorReason || "概念混淆"
-      };
+    if (state.timedModeEnabled) {
+      renderQuizView(false);
+      return;
     }
-
-    saveState();
-    updateChrome();
 
     if (isCorrect && !isFlagged) {
       clickedBtn.classList.add("is-correct", "pulse-success");
@@ -1584,25 +1684,27 @@ ${JSON.stringify(payload)}`;
     }, isCorrect ? 220 : 340);
   }
 
-  function handleNextOrFinish() {
+  function handleConfirmFinalizeSet() {
     const session = state.activeSession;
-    const total = session.questionIds.length;
+    if (!session || session.completed) return;
 
-    if (session.currentIndex < total - 1) {
-      const card = document.getElementById("active-question-card");
-      if (card) card.classList.add("slide-out-left");
-      setTimeout(() => {
-        session.currentIndex += 1;
-        currentTrackQId = null;
-        saveState();
-        renderQuizView(true);
-      }, 200);
-    } else {
-      finalizeCurrentSet();
+    const unansweredNums = [];
+    session.questionIds.forEach((qId, i) => {
+      if (!session.answers || !session.answers[qId]) unansweredNums.push(i + 1);
+    });
+
+    if (unansweredNums.length > 0) {
+      const preview = unansweredNums.slice(0, 6).join("、") + (unansweredNums.length > 6 ? " 等" : "");
+      if (!window.confirm(`尚有第 ${preview} 題（共 ${unansweredNums.length} 題）未作答！\n\n按「確定」立即交卷結算，或按「取消」返回題號列補答。`)) {
+        jumpToQuestion(unansweredNums[0] - 1);
+        return;
+      }
     }
+    finalizeCurrentSet();
   }
 
   function finalizeCurrentSet() {
+    flushCurrentQuestionElapsed();
     stopQuestionTimer();
     const session = state.activeSession;
     session.completed = true;
@@ -1611,21 +1713,60 @@ ${JSON.stringify(payload)}`;
     const mistakes = [];
     let correctCount = 0;
 
+    if (!state.unitHistory) state.unitHistory = {};
+
     session.questionIds.forEach((qId) => {
       const ans = session.answers[qId];
       const q = getQuestionById(qId);
       const isFlagged = Boolean(session.flagged && session.flagged[qId]);
-      if (ans && ans.isCorrect) {
+      if (!q) return;
+
+      const selectedOpt = ans ? ans.selected : "未作答";
+      const isCorrect = Boolean(ans && ans.isCorrect);
+      const timeSec = Math.max(1, Number(ans?.timeSpentSeconds || session.timeAccumulated?.[qId] || 1));
+
+      if (isCorrect) {
         correctCount += 1;
       }
-      // Include in mistake notebook if wrong OR if flagged with 🚩 靠撞/猶豫!
-      if (ans && q && (!ans.isCorrect || isFlagged)) {
-        const lucky = ans.isCorrect && isFlagged;
+
+      // Commit cumulative per-unit history ONCE cleanly upon formal submission
+      if (!state.unitHistory[q.unitId]) state.unitHistory[q.unitId] = { total: 0, correct: 0 };
+      state.unitHistory[q.unitId].total += 1;
+      if (isCorrect) state.unitHistory[q.unitId].correct += 1;
+
+      // Commit 5-Set Cycle coverage ONCE cleanly upon formal submission
+      if (session.mode === "cycle") {
+        state.cycleAnswers[qId] = {
+          unitId: q.unitId,
+          isCorrect: isCorrect && !isFlagged,
+          selected: selectedOpt,
+          errorReason: isCorrect && isFlagged ? "靠運氣答對・概念未穩" : q.defaultErrorReason || "概念混淆"
+        };
+      }
+
+      // Commit SRS progression cleanly upon formal submission
+      if (session.mode === "srs") {
+        const prevStreak = state.srsQueue?.[qId]?.streak || 0;
+        if (isCorrect && !isFlagged) {
+          if (prevStreak + 1 >= 2) {
+            scheduleSrsForQuestion(qId, "mastered");
+          } else {
+            scheduleSrsForQuestion(qId, "partial", 3 * DAY_MS);
+            state.srsQueue[qId].streak = 1;
+          }
+        } else {
+          scheduleSrsForQuestion(qId, "unmastered", 1 * DAY_MS);
+        }
+      }
+
+      // Include in mistake notebook if unanswered, wrong, OR flagged with 🚩 靠撞/猶豫!
+      if (!isCorrect || isFlagged) {
+        const lucky = isCorrect && isFlagged;
         mistakes.push({
           questionId: qId,
-          selectedOption: ans.selected,
+          selectedOption: selectedOpt,
           isLuckyGuess: lucky,
-          timeSpentSeconds: ans.timeSpentSeconds || 0,
+          timeSpentSeconds: timeSec,
           errorReason: lucky ? "靠運氣答對・概念未穩" : q.defaultErrorReason || "概念混淆",
           customNote: lucky ? "【🚩 作答時點亮了靠撞/猶豫標記，雖蒙對但概念未穩，強制收錄覆盤】" : "",
           reviewStatus: "unmastered"
