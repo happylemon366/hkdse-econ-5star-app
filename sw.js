@@ -1,4 +1,4 @@
-const CACHE_NAME = "hkdse-econ-5star-v11";
+const CACHE_NAME = "hkdse-econ-5star-v12";
 const ASSETS = [
   "./",
   "./index.html",
@@ -41,9 +41,11 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
-// Network-First Strategy: Always fetch latest version when online; fallback to cache when offline!
+// Network-First Strategy (Same-Origin Only — never intercept Puter.js auth/AI cross-origin calls!)
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  const reqUrl = new URL(event.request.url);
+  if (reqUrl.origin !== self.location.origin) return;
   event.respondWith(
     fetch(event.request)
       .then((response) => {

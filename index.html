@@ -16,10 +16,33 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="manifest" href="./manifest.json" />
+  <script src="https://js.puter.com/v2/"></script>
 
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+  <!-- V 12: Puter.js Fullscreen Mandatory Login Gate -->
+  <div id="puter-login-gate" class="login-gate-backdrop no-print" hidden role="dialog" aria-modal="true" aria-labelledby="login-gate-title">
+    <div class="login-gate-card">
+      <div class="login-gate-badge">5**</div>
+      <div class="login-gate-kicker">HKDSE ECONOMICS 5** · V 12</div>
+      <h2 id="login-gate-title">歡迎使用智能刷題與雲端錯題系統</h2>
+      <p class="login-gate-desc">
+        一次登入即自動啟用<strong>跨裝置雲端同步</strong>（iPhone / iPad / 電腦無縫接續）及<strong>香港無障礙免 API Key 內建 AI 引擎</strong>（影相改 LQ、影題即析、AI 原創題庫開箱即用）。
+      </p>
+      <div class="login-gate-credit">By 廖浚傑 (Keith Liu)</div>
+
+      <button type="button" class="btn-login-primary" id="btn-puter-signin">
+        🔐 立即登入（支援 Google 帳號一鍵登入）
+      </button>
+
+      <div id="login-gate-status" class="login-gate-status"></div>
+
+      <button type="button" class="btn-login-offline" id="btn-puter-offline-bypass" hidden>
+        📡 目前無網絡，先進入離線應急模式（連網後自動補登入並同步）
+      </button>
+    </div>
+  </div>
   <!-- Particle Confetti Container (Screen Top) -->
   <div id="confetti-layer" class="confetti-layer" aria-hidden="true"></div>
   <!-- Flying Mistake Card Animation Container -->
@@ -60,7 +83,7 @@
         <div class="brand-badge">5**</div>
         <div class="brand-text">
           <div class="brand-title-row">
-            <h1>HKDSE ECON 5** <span class="version-pill" id="app-version-badge" title="點擊強制檢查最新版本">V 11</span></h1>
+            <h1>HKDSE ECON 5** <span class="version-pill" id="app-version-badge" title="點擊強制檢查最新版本">V 12</span></h1>
             <span class="author-badge">By 廖浚傑 (Keith Liu)</span>
           </div>
           <span class="brand-sub">Billy 題庫・雙引擎無限 MC・影相改 LQ・智能錯題與實戰系統</span>
@@ -99,10 +122,14 @@
           <span class="nav-icon">☁️</span>
           <span class="nav-label">同步設定</span>
         </button>
-        <button class="nav-btn engine-nav-btn" id="btn-open-engine-modal" type="button" title="切換離線無限引擎／AI 雲端出題引擎">
+        <button class="nav-btn engine-nav-btn" id="btn-open-engine-modal" type="button" title="切換離線無限引擎／免 Key 內建 AI 引擎">
           <span class="nav-icon">⚙️</span>
           <span class="nav-label">出題引擎</span>
-          <span class="engine-dot" id="nav-engine-dot">∞</span>
+          <span class="engine-dot" id="nav-engine-dot">AI</span>
+        </button>
+        <button class="nav-btn puter-sync-pill" id="btn-puter-account-pill" type="button" title="點擊切換帳號或登出">
+          <span class="nav-icon">☁️</span>
+          <span class="nav-label" id="puter-account-label">未登入・離線</span>
         </button>
       </nav>
     </div>
@@ -317,10 +344,8 @@
 
       <!-- Input Card -->
       <div class="snap-input-card no-print">
-        <div class="snap-api-bar" id="snap-api-bar" hidden>
-          <span>🔑 影題即析需使用免費 Google Gemini API Key：</span>
-          <input type="password" id="snap-inline-api-key" placeholder="貼上 Gemini API Key (AIzaSy...)" />
-          <button type="button" class="btn-primary btn-sm" id="btn-snap-save-key">儲存啟用</button>
+        <div class="builtin-ai-ready-bar">
+          <span>✨ 香港無障礙內建 AI 引擎已就緒（免 API Key・原位即析）</span>
         </div>
 
         <div class="snap-upload-row">
@@ -392,10 +417,8 @@
       </div>
 
       <div class="lq-input-card">
-        <div class="snap-api-bar" id="lq-api-bar" hidden>
-          <span>🔑 影相改 LQ 需使用免費 Google Gemini API Key：</span>
-          <input type="password" id="lq-inline-api-key" placeholder="貼上 Gemini API Key (AIzaSy...)" />
-          <button type="button" class="btn-primary btn-sm" id="btn-lq-save-key">儲存啟用</button>
+        <div class="builtin-ai-ready-bar">
+          <span>✨ 香港無障礙內建 AI 閱卷員已就緒（免 API Key・潦草手寫語境還原＋寬容錯別字評分）</span>
         </div>
 
         <div class="lq-dual-upload-grid">
@@ -576,13 +599,26 @@
           <p>清除所有 Set 進度、錯題簿、SRS 排程及診斷報告，重新從第 1 輪 Set #1 開始（建議重置前先匯出 JSON 備份）。</p>
           <button class="btn-danger" id="btn-reset-all">清除全部紀錄並重新開始</button>
         </div>
+
+        <details class="settings-card settings-card-wide optional-api-details">
+          <summary>🔧 進階選項：自訂外部 API Key（可選・預設已啟用免 Key 內建 AI）</summary>
+          <div style="margin-top:12px;">
+            <p style="font-size:0.85rem; color:var(--ink-secondary); margin-bottom:10px;">
+              本系統已內建免 API Key 雲端 AI 引擎，香港地區毋須 VPN 或任何金鑰即可直接使用。如你仍希望設定備用 Gemini / OpenRouter API Key，可於下方自訂：
+            </p>
+            <div class="api-key-row">
+              <input type="password" id="settings-optional-api-key" placeholder="可選：貼上備用 Gemini API Key (AIzaSy...)" autocomplete="off" />
+              <button type="button" class="btn-secondary btn-sm" id="btn-save-optional-key">儲存備用 Key</button>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
   </main>
 
   <!-- Global Developer Footer -->
   <footer class="app-footer no-print">
-    <span>Developed by <strong>廖浚傑 (Keith Liu)</strong> · HKDSE Economics 5** 實戰刷題系統 · <span id="footer-version-text">V 11</span></span>
+    <span>Developed by <strong>廖浚傑 (Keith Liu)</strong> · HKDSE Economics 5** 實戰刷題系統 · <span id="footer-version-text">V 12</span></span>
   </footer>
 
   <!-- 5-Set Diagnostic Report Modal -->
@@ -638,30 +674,13 @@
             <div class="engine-opt-head">
               <input type="radio" name="engine-mode" value="ai_gemini" id="radio-engine-ai" />
               <div>
-                <div class="engine-opt-title">【進階】AI 雲端無限原創引擎（Google Gemini API 亦同時啟用「📸 影題即析」）</div>
-                <span class="engine-tag engine-tag-purple">即時原創情境題 · 支援影相掃描解題</span>
+                <div class="engine-opt-title">【推薦】內建免 Key AI 無限原創引擎（香港無障礙・Puter AI 開箱即用）</div>
+                <span class="engine-tag engine-tag-purple">免 API Key · 即時原創題 · 影相改 LQ & MC</span>
               </div>
             </div>
             <p class="engine-opt-desc">
-              填入你自己的免費 Google Gemini API Key（僅儲存於本機 <code>localStorage</code>）。除可即時生成全新 DSE 5** 情境分析題外，亦可於「📸 影題即析」直接拍照掃描實體試卷；如遇離線將自動降級回本地離線無限引擎。
+              登入後即自動解鎖香港無障礙內建 AI 引擎，<strong>完全毋須申請 API Key</strong>！即時按你的課題篩選生成全新 HKDSE 5** 情境題，並支援「📸 影題即析」與「✍️ 影相改 LQ」；斷網時自動無縫降級回本地 Billy Econ ＋ 24 組動態運算模型。
             </p>
-
-            <div class="ai-config-box" id="ai-config-box">
-              <div class="ai-field">
-                <label for="input-gemini-key">Google Gemini API Key</label>
-                <div class="api-key-row">
-                  <input type="password" id="input-gemini-key" placeholder="貼上你的 Gemini API Key（例如 AIzaSy...）" autocomplete="off" />
-                  <button type="button" class="btn-ghost btn-sm" id="btn-toggle-key-vis">顯示</button>
-                </div>
-              </div>
-              <div class="ai-field">
-                <label for="select-gemini-model">Gemini 模型</label>
-                <select id="select-gemini-model">
-                  <option value="gemini-2.5-flash">gemini-2.5-flash（推薦：高速高質 5** 解析＋視覺掃描）</option>
-                  <option value="gemini-2.0-flash">gemini-2.0-flash（穩定備援）</option>
-                </select>
-              </div>
-            </div>
           </label>
         </div>
 

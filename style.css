@@ -4225,3 +4225,181 @@ button, select, textarea, input {
     max-height: 54mm !important;
   }
 }
+
+
+/* ==========================================================================
+   V 12 UPGRADE: PUTER.JS LOGIN GATE, CLOUD SYNC PILL & KEYLESS AI BANNER
+   ========================================================================== */
+.login-gate-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at 20% 15%, rgba(30, 58, 138, 0.92), rgba(15, 23, 42, 0.96));
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.login-gate-backdrop[hidden] {
+  display: none !important;
+}
+
+.login-gate-card {
+  width: 100%;
+  max-width: 440px;
+  background: linear-gradient(160deg, #0f172a 0%, #1e293b 100%);
+  border: 1.5px solid rgba(251, 191, 36, 0.45);
+  border-radius: 24px;
+  padding: 34px 28px 28px;
+  text-align: center;
+  color: #f8fafc;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+  animation: stagger-in 0.38s var(--ease-out-expo) forwards;
+}
+
+.login-gate-badge {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 14px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 1.55rem;
+  font-weight: 900;
+  color: #0f172a;
+  background: linear-gradient(135deg, #fde68a 0%, #f59e0b 100%);
+  box-shadow: 0 10px 26px rgba(245, 158, 11, 0.38);
+}
+
+.login-gate-kicker {
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #fbbf24;
+  margin-bottom: 6px;
+}
+
+.login-gate-card h2 {
+  margin: 0 0 12px 0;
+  font-size: 1.32rem;
+  font-weight: 900;
+  color: #ffffff;
+  line-height: 1.35;
+}
+
+.login-gate-desc {
+  margin: 0 0 14px 0;
+  font-size: 0.88rem;
+  line-height: 1.65;
+  color: #cbd5e1;
+}
+
+.login-gate-desc strong {
+  color: #fde68a;
+}
+
+.login-gate-credit {
+  display: inline-block;
+  margin-bottom: 20px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+.btn-login-primary {
+  width: 100%;
+  padding: 14px 18px;
+  border: none;
+  border-radius: 14px;
+  font-size: 0.96rem;
+  font-weight: 900;
+  color: #0f172a;
+  background: linear-gradient(135deg, #fde68a 0%, #f59e0b 100%);
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(245, 158, 11, 0.35);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+
+.btn-login-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(245, 158, 11, 0.48);
+}
+
+.btn-login-primary:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.login-gate-status {
+  margin-top: 12px;
+  min-height: 20px;
+  font-size: 0.82rem;
+  color: #93c5fd;
+  font-weight: 700;
+}
+
+.btn-login-offline {
+  width: 100%;
+  margin-top: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px dashed rgba(148, 163, 184, 0.55);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.btn-login-offline:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* Header Cloud Sync Status Pill */
+.puter-sync-pill {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border: 1px solid rgba(52, 211, 153, 0.45) !important;
+  color: #a7f3d0 !important;
+}
+
+.puter-sync-pill.is-offline {
+  background: rgba(148, 163, 184, 0.14) !important;
+  border-color: rgba(148, 163, 184, 0.4) !important;
+  color: #cbd5e1 !important;
+}
+
+/* Keyless Built-in AI Ready Banner */
+.builtin-ai-ready-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #ecfdf5, #eff6ff);
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 0.83rem;
+  font-weight: 800;
+}
+
+/* Optional Collapsed External API Key Details */
+.optional-api-details summary {
+  cursor: pointer;
+  font-weight: 800;
+  font-size: 0.92rem;
+  color: var(--ink-secondary);
+  user-select: none;
+}
+
+.optional-api-details[open] summary {
+  color: var(--primary);
+}

@@ -8,8 +8,9 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "V 11";
+  const APP_VERSION = "V 12";
   const STORAGE_KEY = "hkdse_econ_5star_spa_v2";
+  const PUTER_KV_KEY = "econ_5star_sync_data";
   const ENGINE_CONFIG_KEY = "hkdse_econ_5star_engine_v1";
   const SET_SIZE = 20;
   const SETS_PER_CYCLE = 5;
@@ -91,6 +92,12 @@
   let lastLqRecord = null;
   let activeNbUnitFilter = "all";
   let activeNbStatusFilter = "all";
+
+  // V 12: Puter.js Auth & Cloud Sync State
+  let puterSignedIn = false;
+  let puterUsername = "";
+  let offlineEmergencyMode = false;
+  let puterSyncTimer = null;
 
   // ==================== UTILITIES ====================
   function formatDate(d = new Date()) {
@@ -553,8 +560,164 @@
     propertyOrdering: ["step0_selfVerification", "verdict", "detailedJustification", "suggestedCorrection"]
   };
 
-  async function callBuiltinAI(opts) {
-    return callGeminiStructured(opts);
+  function extractJsonFromText(rawText) {
+    const cleaned = String(rawText || "")
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```\s*$/i, "")
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch (e) {
+      const firstObj = cleaned.indexOf("{");
+      const firstArr = cleaned.indexOf("[");
+      let start = -1;
+      let end = -1;
+      if (firstArr !== -1 && (firstObj === -1 || firstArr < firstObj)) {
+        start = firstArr;
+        end = cleaned.lastIndexOf("]");
+      } else if (firstObj !== -1) {
+        start = firstObj;
+        end = cleaned.lastIndexOf("}");
+      }
+      if (start !== -1 && end > start) {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      }
+      throw new Error("AI 回傳格式無法解析為 JSON，請重試");
+    }
+  }
+
+  function extractPuterResponseText(res) {
+    if (!res) return "";
+    if (typeof res === "string") return res;
+    if (res.message && typeof res.message.content === "string") return res.message.content;
+    if (res.message && Array.isArray(res.message.content)) {
+      return res.message.content.map((c) => (typeof c === "string" ? c : c.text || "")).join("\n");
+    }
+    if (typeof res.text === "string") return res.text;
+    return String(res);
+  }
+
+  function describeSchemaForPrompt(schema) {
+    if (!schema) return "";
+    try {
+      return `\n\n【嚴格 JSON 輸出格式要求】\n請只輸出純 JSON（禁止加上任何開場白、結語或 Markdown 符號），並嚴格符合以下 Schema 結構與所有必填欄位：\n${JSON.stringify(schema)}`;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function isBuiltinAiAvailable() {
+    if (!navigator.onLine) return false;
+    const hasPuter = Boolean(window.puter && window.puter.ai && typeof window.puter.ai.chat === "function");
+    const hasCustomKey = Boolean((engineConfig.geminiApiKey || "").trim());
+    return hasPuter || hasCustomKey;
+  }
+
+  async function callBuiltinAI(optsOrPrompt, imageBase64 = null) {
+    let parts = [];
+    let responseSchema = null;
+    let temperature = 0.35;
+    let customApiKey = (engineConfig.geminiApiKey || "").trim();
+    let customModel = engineConfig.geminiModel || "gemini-2.5-flash";
+
+    if (typeof optsOrPrompt === "string") {
+      if (imageBase64) {
+        const cIdx = imageBase64.indexOf(",");
+        const mMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+        if (cIdx > 0) {
+          parts.push({
+            inlineData: {
+              mimeType: mMatch ? mMatch[1] : "image/jpeg",
+              data: imageBase64.slice(cIdx + 1)
+            }
+          });
+        }
+      }
+      parts.push({ text: optsOrPrompt });
+    } else if (optsOrPrompt && typeof optsOrPrompt === "object") {
+      parts = Array.isArray(optsOrPrompt.parts) ? optsOrPrompt.parts : [];
+      responseSchema = optsOrPrompt.responseSchema || null;
+      if (typeof optsOrPrompt.temperature === "number") temperature = optsOrPrompt.temperature;
+      if (optsOrPrompt.apiKey) customApiKey = optsOrPrompt.apiKey;
+      if (optsOrPrompt.model) customModel = optsOrPrompt.model;
+    }
+
+    if (!navigator.onLine) {
+      throw new Error("目前處於離線狀態，無法連線 AI 引擎");
+    }
+
+    // Primary: Hong Kong Keyless Built-in Puter.js AI Engine
+    if (window.puter && window.puter.ai && typeof window.puter.ai.chat === "function") {
+      const textChunks = [];
+      const imageUrls = [];
+      parts.forEach((p) => {
+        if (p && p.text) textChunks.push(p.text);
+        if (p && p.inlineData && p.inlineData.data) {
+          const mime = p.inlineData.mimeType || "image/jpeg";
+          imageUrls.push(`data:${mime};base64,${p.inlineData.data}`);
+        }
+      });
+
+      const userPromptText = textChunks.join("\n\n") + describeSchemaForPrompt(responseSchema);
+      const hasImages = imageUrls.length > 0;
+
+      try {
+        let puterRes = null;
+        if (hasImages) {
+          const contentBlocks = [{ type: "text", text: userPromptText }];
+          imageUrls.forEach((url) => {
+            contentBlocks.push({ type: "image_url", image_url: { url } });
+          });
+          try {
+            puterRes = await window.puter.ai.chat(
+              [
+                { role: "system", content: HKEAA_SYSTEM_INSTRUCTION },
+                { role: "user", content: contentBlocks }
+              ],
+              { model: "gpt-4o" }
+            );
+          } catch (multiErr) {
+            puterRes = await window.puter.ai.chat(
+              `${HKEAA_SYSTEM_INSTRUCTION}\n\n${userPromptText}`,
+              imageUrls[0]
+            );
+          }
+        } else {
+          try {
+            puterRes = await window.puter.ai.chat(
+              [
+                { role: "system", content: HKEAA_SYSTEM_INSTRUCTION },
+                { role: "user", content: userPromptText }
+              ],
+              { model: "gpt-4o-mini" }
+            );
+          } catch (modelErr) {
+            puterRes = await window.puter.ai.chat(`${HKEAA_SYSTEM_INSTRUCTION}\n\n${userPromptText}`);
+          }
+        }
+
+        const rawText = extractPuterResponseText(puterRes);
+        return responseSchema ? extractJsonFromText(rawText) : rawText;
+      } catch (puterErr) {
+        if (!customApiKey) {
+          throw new Error(`內建 AI 運算暫時繁忙（${puterErr?.message || puterErr}），請稍後重試`);
+        }
+      }
+    }
+
+    // Optional fallback: Custom Gemini API Key
+    if (customApiKey) {
+      return callGeminiStructured({
+        apiKey: customApiKey,
+        model: customModel,
+        parts,
+        responseSchema,
+        temperature
+      });
+    }
+
+    throw new Error("請先完成雲端登入以啟用香港免 API Key 內建 AI 引擎");
   }
 
   async function callGeminiStructured({ apiKey, model, parts, responseSchema, temperature = 0.4 }) {
@@ -599,7 +762,7 @@ ${unitListDesc}
 2. \`defaultErrorReason\` 必須從以下五項擇一：概念混淆 / 文字陷阱 / 計算／圖表推論錯誤 / 忽略隱含條件 / 定義不清。
 3. 回傳長度精準為 ${unitIdsBatch.length} 的 JSON 陣列。`;
 
-    const parsed = await callGeminiStructured({
+    const parsed = await callBuiltinAI({
       apiKey,
       model,
       parts: [{ text: prompt }],
@@ -630,7 +793,7 @@ ${JSON.stringify(compactPayload)}
 3. \`mathAndLogicAccurate\`：數值計算與 HKEAA 概念邏輯是否 100% 無誤？
 4. \`isValid\`：只有當 \`independentAnswer === claimedAnswer\` 且 \`isUniqueCorrect\` 與 \`mathAndLogicAccurate\` 均為 true 時，才可填 true；否則填 false 並在 \`issue\` 簡述問題。`;
 
-    const verdict = await callGeminiStructured({
+    const verdict = await callBuiltinAI({
       apiKey,
       model,
       parts: [{ text: prompt }],
@@ -666,7 +829,7 @@ ${JSON.stringify(compactPayload)}
 ${JSON.stringify(payload)}`;
 
     try {
-      const wrappedArr = await callGeminiStructured({
+      const wrappedArr = await callBuiltinAI({
         apiKey,
         model,
         parts: [{ text: prompt }],
@@ -746,8 +909,8 @@ ${JSON.stringify(payload)}`;
   async function buildAiSetWithFallback(unitQuotaList) {
     const apiKey = (engineConfig.geminiApiKey || "").trim();
     const model = engineConfig.geminiModel || "gemini-2.5-flash";
-    if (!apiKey || !navigator.onLine) {
-      throw new Error(!navigator.onLine ? "目前處於離線狀態" : "尚未填入 Gemini API Key");
+    if (!isBuiltinAiAvailable()) {
+      throw new Error(!navigator.onLine ? "目前處於離線狀態" : "內建 AI 引擎尚未就緒");
     }
 
     const canDyn = typeof window.generateDynamicQuestion === "function";
@@ -1001,16 +1164,214 @@ ${JSON.stringify(payload)}`;
     }
   }
 
-  function saveState() {
+  function syncStateToPuterCloudNow() {
+    if (!puterSignedIn || !navigator.onLine) return;
+    if (!window.puter || !window.puter.kv || typeof window.puter.kv.set !== "function") return;
     try {
+      window.puter.kv.set(PUTER_KV_KEY, JSON.stringify(state)).catch(() => {});
+    } catch (e) {
+      // silent background sync
+    }
+  }
+
+  function saveState(immediateCloud = false) {
+    try {
+      state.updatedAt = Date.now();
       const serialized = JSON.stringify(state);
       localStorage.setItem(STORAGE_KEY, serialized);
-      // Optional Puter.js cloud KV mirror if Puter SDK is loaded & signed in
-      if (window.puter && window.puter.kv && typeof window.puter.kv.set === "function") {
-        window.puter.kv.set("econ_5star_sync_data", serialized).catch(() => {});
+      if (puterSignedIn && navigator.onLine && window.puter && window.puter.kv) {
+        if (puterSyncTimer) clearTimeout(puterSyncTimer);
+        if (immediateCloud) {
+          syncStateToPuterCloudNow();
+        } else {
+          puterSyncTimer = setTimeout(syncStateToPuterCloudNow, 500);
+        }
       }
     } catch (e) {
       console.warn("Failed to persist state:", e);
+    }
+  }
+
+  // ==================== V 12: PUTER.JS AUTH GATE & SMART BIDIRECTIONAL CLOUD SYNC ====================
+  function mergeArrayById(localArr, cloudArr) {
+    const map = new Map();
+    (cloudArr || []).forEach((item) => {
+      if (item && item.id) map.set(item.id, item);
+    });
+    (localArr || []).forEach((item) => {
+      if (item && item.id) {
+        const existing = map.get(item.id);
+        if (!existing) {
+          map.set(item.id, item);
+        } else {
+          // Keep whichever has richer userNote / non-default reviewStatus
+          map.set(item.id, {
+            ...existing,
+            ...item,
+            userNote: item.userNote || existing.userNote || ""
+          });
+        }
+      }
+    });
+    return Array.from(map.values());
+  }
+
+  function smartMergeStates(localSt, cloudSt) {
+    if (!cloudSt || typeof cloudSt !== "object" || !Array.isArray(cloudSt.notebooks)) {
+      return localSt;
+    }
+    const localTs = Number(localSt.updatedAt) || 0;
+    const cloudTs = Number(cloudSt.updatedAt) || 0;
+    const base = cloudTs > localTs ? { ...localSt, ...cloudSt } : { ...cloudSt, ...localSt };
+
+    // Merge notebooks by id
+    base.notebooks = mergeArrayById(localSt.notebooks, cloudSt.notebooks);
+
+    // Merge LQ mistakes & history
+    base.lqMistakes = mergeArrayById(localSt.lqMistakes, cloudSt.lqMistakes);
+    base.lqHistory = mergeArrayById(localSt.lqHistory, cloudSt.lqHistory);
+
+    // Merge Snap records
+    base.snapRecords = mergeArrayById(localSt.snapRecords, cloudSt.snapRecords);
+
+    // Merge Mnemonics (strictly preserve opt-in selections)
+    base.savedMnemonicIds = Array.from(
+      new Set([...(cloudSt.savedMnemonicIds || []), ...(localSt.savedMnemonicIds || [])])
+    );
+    base.customMnemonics = mergeArrayById(localSt.customMnemonics, cloudSt.customMnemonics);
+
+    // Merge SRS Queue
+    const mergedSrs = { ...(cloudSt.srsQueue || {}) };
+    Object.entries(localSt.srsQueue || {}).forEach(([k, v]) => {
+      if (!mergedSrs[k] || (v && v.status === "mastered")) {
+        mergedSrs[k] = v;
+      }
+    });
+    base.srsQueue = mergedSrs;
+
+    // Merge Unit History (take higher attempt count per unit)
+    const mergedHist = { ...(cloudSt.unitHistory || {}) };
+    Object.entries(localSt.unitHistory || {}).forEach(([uid, rec]) => {
+      if (!mergedHist[uid] || (rec && rec.total > (mergedHist[uid].total || 0))) {
+        mergedHist[uid] = rec;
+      }
+    });
+    base.unitHistory = mergedHist;
+
+    // Merge customQuestions & seenStaticIds
+    base.customQuestions = { ...(cloudSt.customQuestions || {}), ...(localSt.customQuestions || {}) };
+    base.seenStaticIds = Array.from(
+      new Set([...(cloudSt.seenStaticIds || []), ...(localSt.seenStaticIds || [])])
+    );
+
+    // Merge Diagnostic Reports by cycleNumber
+    const repMap = new Map();
+    (cloudSt.diagnosticReports || []).forEach((r) => repMap.set(r.cycleNumber, r));
+    (localSt.diagnosticReports || []).forEach((r) => repMap.set(r.cycleNumber, r));
+    base.diagnosticReports = Array.from(repMap.values()).sort((a, b) => b.cycleNumber - a.cycleNumber);
+
+    base.updatedAt = Date.now();
+    return base;
+  }
+
+  function updatePuterAccountPill() {
+    const pill = document.getElementById("btn-puter-account-pill");
+    const label = document.getElementById("puter-account-label");
+    if (!pill || !label) return;
+    if (puterSignedIn) {
+      const nameStr = puterUsername ? `${puterUsername}・` : "";
+      label.textContent = `${nameStr}已自動同步・AI 已就緒`;
+      pill.classList.remove("is-offline");
+      pill.title = "已連接雲端同步與香港免 Key 內建 AI（點擊可登出）";
+    } else if (!navigator.onLine || offlineEmergencyMode) {
+      label.textContent = "離線應急模式（點擊登入）";
+      pill.classList.add("is-offline");
+      pill.title = "連網後點擊此處立即登入並同步雲端";
+    } else {
+      label.textContent = "點擊登入雲端同步";
+      pill.classList.add("is-offline");
+    }
+  }
+
+  function showLoginGate(statusMsg = "") {
+    const gate = document.getElementById("puter-login-gate");
+    const offlineBtn = document.getElementById("btn-puter-offline-bypass");
+    const statusEl = document.getElementById("login-gate-status");
+    if (!gate) return;
+    gate.hidden = false;
+    if (offlineBtn) offlineBtn.hidden = navigator.onLine;
+    if (statusEl) {
+      statusEl.textContent =
+        statusMsg ||
+        (!navigator.onLine
+          ? "偵測到目前無網絡連線，你可以先進入離線應急模式刷題。"
+          : "");
+    }
+  }
+
+  function hideLoginGate() {
+    const gate = document.getElementById("puter-login-gate");
+    if (gate) gate.hidden = true;
+  }
+
+  async function onPuterSignedInSuccess() {
+    puterSignedIn = true;
+    offlineEmergencyMode = false;
+    hideLoginGate();
+
+    try {
+      if (window.puter && window.puter.auth && typeof window.puter.auth.getUser === "function") {
+        const user = await window.puter.auth.getUser();
+        puterUsername = (user && (user.username || user.email)) || "";
+      }
+    } catch (e) {
+      puterUsername = "";
+    }
+
+    updatePuterAccountPill();
+    updateChrome();
+
+    // Load cloud data & Smart Merge
+    try {
+      if (window.puter && window.puter.kv && typeof window.puter.kv.get === "function") {
+        const rawCloud = await window.puter.kv.get(PUTER_KV_KEY);
+        if (rawCloud) {
+          const parsedCloud = typeof rawCloud === "string" ? JSON.parse(rawCloud) : rawCloud;
+          state = smartMergeStates(state, parsedCloud);
+        }
+        saveState(true);
+        updateChrome();
+        if (currentView === "quiz") renderQuizView(false);
+        else if (currentView === "notebooks") renderNotebooksShelf();
+        else if (currentView === "snap") renderSnapView();
+        else if (currentView === "mnemonics") renderMnemonicsView();
+      }
+      showToast(`☁️ 歡迎回來${puterUsername ? "，" + puterUsername : ""}！雲端資料已自動合併同步，免 Key AI 已就緒！`);
+    } catch (err) {
+      showToast("☁️ 已登入！本地資料將自動背景同步至雲端。");
+    }
+  }
+
+  async function initPuterAuthAndSync() {
+    updatePuterAccountPill();
+    if (!window.puter || !window.puter.auth) {
+      if (!navigator.onLine) {
+        offlineEmergencyMode = true;
+        showLoginGate("目前離線，無法載入雲端登入服務，請先進入離線應急模式。");
+      }
+      return;
+    }
+
+    try {
+      if (window.puter.auth.isSignedIn()) {
+        await onPuterSignedInSuccess();
+      } else {
+        showLoginGate();
+      }
+    } catch (e) {
+      if (!navigator.onLine) {
+        showLoginGate();
+      }
     }
   }
 
@@ -1335,10 +1696,11 @@ ${JSON.stringify(payload)}`;
 
     const engineDot = document.getElementById("nav-engine-dot");
     if (engineDot) {
-      const isAi = engineConfig.mode === "ai_gemini" && Boolean((engineConfig.geminiApiKey || "").trim());
+      const isAi = engineConfig.mode === "ai_gemini" && isBuiltinAiAvailable();
       engineDot.textContent = isAi ? "AI" : "∞";
       engineDot.classList.toggle("ai-active", isAi);
     }
+    updatePuterAccountPill();
 
     const timedCheckbox = document.getElementById("toggle-timed-mode");
     if (timedCheckbox) timedCheckbox.checked = Boolean(state.timedModeEnabled);
@@ -2190,7 +2552,7 @@ ${JSON.stringify(payload)}`;
       state.cycleUnitQuotas = generateCycleUnitQuotas();
     }
     const unitQuotaList = state.cycleUnitQuotas[state.currentSetIndex];
-    const useAi = engineConfig.mode === "ai_gemini" && Boolean((engineConfig.geminiApiKey || "").trim());
+    const useAi = engineConfig.mode === "ai_gemini" && isBuiltinAiAvailable();
 
     let newSetIds = [];
     if (useAi) {
@@ -2244,7 +2606,7 @@ ${JSON.stringify(payload)}`;
     for (let i = 0; i < SET_SIZE; i++) unitQuotaList.push(validIds[i % validIds.length]);
     const shuffledQuota = shuffle(unitQuotaList);
 
-    const useAi = engineConfig.mode === "ai_gemini" && Boolean((engineConfig.geminiApiKey || "").trim());
+    const useAi = engineConfig.mode === "ai_gemini" && isBuiltinAiAvailable();
     let newSetIds = [];
 
     if (useAi) {
@@ -2727,13 +3089,15 @@ ${JSON.stringify(payload)}`;
   }
 
   async function runPhotoSnapDiagnosis() {
-    const apiKey = (engineConfig.geminiApiKey || "").trim();
-    if (!apiKey) {
-      const apiBar = document.getElementById("snap-api-bar");
-      if (apiBar) apiBar.hidden = false;
-      showToast("🔑 請先在上方貼上免費 Google Gemini API Key 以啟用影題即析！");
+    if (!navigator.onLine) {
+      showToast("📡 目前處於離線狀態，影題即析需連接網絡使用免 Key 內建 AI！");
       return;
     }
+    if (!isBuiltinAiAvailable()) {
+      showLoginGate("請先登入帳號以免費啟用香港無障礙內建 AI 影題即析！");
+      return;
+    }
+    const apiKey = (engineConfig.geminiApiKey || "").trim();
 
     const qText = (document.getElementById("input-snap-text")?.value || "").trim();
     const myAns = document.getElementById("select-snap-my-ans")?.value || "";
@@ -2785,7 +3149,7 @@ ${qText ? `學生補充題目文字／疑問：${qText}` : ""}
       });
 
       const model = engineConfig.geminiModel || "gemini-2.5-flash";
-      const parsed = await callGeminiStructured({
+      const parsed = await callBuiltinAI({
         apiKey,
         model,
         parts,
@@ -2841,11 +3205,11 @@ ${qText ? `學生補充題目文字／疑問：${qText}` : ""}
 
   // ==================== V 11: DEEP SECOND-PASS REVIEW & PHOTO LQ GRADING ====================
   async function runDeepSecondPassReview({ triggerBtn, resultBox, contextLabel, promptText, imageDataUrls = [] }) {
-    const apiKey = (engineConfig.geminiApiKey || "").trim();
-    if (!apiKey) {
-      showToast("🔑 請先在「⚙️ 出題引擎」或上方輸入框設定免費 Google Gemini API Key！");
+    if (!navigator.onLine) {
+      showToast("📡 目前處於離線狀態，二次深度覆核需連接網絡！");
       return;
     }
+    const apiKey = (engineConfig.geminiApiKey || "").trim();
     if (triggerBtn) {
       triggerBtn.disabled = true;
       triggerBtn.textContent = "🔍 正在啟動 HKEAA 二次深度覆核...";
@@ -3127,13 +3491,15 @@ ${promptText}`
 
   async function runLqPhotoGrading(options = {}) {
     const { overrideAnswerText = null, existingId = null } = options;
-    const apiKey = (engineConfig.geminiApiKey || "").trim();
-    if (!apiKey) {
-      const apiBar = document.getElementById("lq-api-bar");
-      if (apiBar) apiBar.hidden = false;
-      showToast("🔑 請先在上方貼上免費 Google Gemini API Key 以啟用影相改 LQ！");
+    if (!navigator.onLine) {
+      showToast("📡 目前處於離線狀態，影相改 LQ 需連接網絡使用免 Key 內建 AI！");
       return;
     }
+    if (!isBuiltinAiAvailable()) {
+      showLoginGate("請先登入帳號以免費啟用香港無障礙內建 AI 閱卷員！");
+      return;
+    }
+    const apiKey = (engineConfig.geminiApiKey || "").trim();
 
     const qText = (document.getElementById("input-lq-q-text")?.value || "").trim();
     const ansText =
@@ -4894,7 +5260,7 @@ ${ansText ? `學生作答文字（${overrideAnswerText !== null ? "學生已手�
       if (statusLine) {
         statusLine.textContent =
           mode === "ai_gemini"
-            ? "目前選擇：AI 雲端無限原創引擎（亦同步啟用「📸 影題即析」，離線自動降級）"
+            ? "目前選擇：免 API Key 內建 AI 無限原創引擎（香港無障礙・Puter AI 開箱即用，離線自動降級）"
             : `目前選擇：離線無限混合引擎（${QUESTIONS.length} 題真題庫 ＋ ${window.DYNAMIC_TEMPLATE_COUNT || 24} 組動態運算模板，完全離線）`;
       }
     }
@@ -4903,8 +5269,6 @@ ${ansText ? `學生作答文字（${overrideAnswerText !== null ? "學生已手�
       if (!engineModal) return;
       if (radioOffline) radioOffline.checked = engineConfig.mode !== "ai_gemini";
       if (radioAi) radioAi.checked = engineConfig.mode === "ai_gemini";
-      if (keyInput) keyInput.value = engineConfig.geminiApiKey || "";
-      if (modelSelect) modelSelect.value = engineConfig.geminiModel || "gemini-2.5-flash";
       syncEngineModalUI();
       engineModal.hidden = false;
     }
@@ -4915,15 +5279,9 @@ ${ansText ? `學生作答文字（${overrideAnswerText !== null ? "學生已手�
 
     function applyEngineFromModal() {
       const selectedMode = radioAi && radioAi.checked ? "ai_gemini" : "offline_hybrid";
-      const apiKey = keyInput ? keyInput.value.trim() : "";
-      if (selectedMode === "ai_gemini" && !apiKey) {
-        showToast("⚠️ 請先輸入 Gemini API Key，或切換回離線無限混合引擎");
-        return false;
-      }
       engineConfig = {
-        mode: selectedMode,
-        geminiApiKey: apiKey,
-        geminiModel: modelSelect ? modelSelect.value : "gemini-2.5-flash"
+        ...engineConfig,
+        mode: selectedMode
       };
       saveEngineConfig();
       updateChrome();
@@ -4952,7 +5310,7 @@ ${ansText ? `學生作答文字（${overrideAnswerText !== null ? "學生已手�
         closeEngineModal();
         showToast(
           engineConfig.mode === "ai_gemini"
-            ? "✅ 已啟用 AI 雲端無限原創引擎及「📸 影題即析」"
+            ? "✅ 已啟用免 API Key 內建 AI 無限原創引擎！"
             : "✅ 已切換至離線無限混合引擎"
         );
       });
@@ -4986,13 +5344,97 @@ ${ansText ? `學生作答文字（${overrideAnswerText !== null ? "學生已手�
           currentTrackQId = null;
           state = createFreshState();
           activeNotebookId = null;
-          saveState();
+          saveState(true);
           updateChrome();
           switchView("quiz");
           showToast("已重置學習紀錄，從第 1 輪 Set #1 重新出發！");
         }
       });
     }
+
+    // V 12: Optional collapsed custom API key in Settings
+    const optKeyInput = document.getElementById("settings-optional-api-key");
+    if (optKeyInput) optKeyInput.value = engineConfig.geminiApiKey || "";
+    const saveOptKeyBtn = document.getElementById("btn-save-optional-key");
+    if (saveOptKeyBtn && optKeyInput) {
+      saveOptKeyBtn.addEventListener("click", () => {
+        engineConfig.geminiApiKey = optKeyInput.value.trim();
+        saveEngineConfig();
+        updateChrome();
+        showToast(engineConfig.geminiApiKey ? "✅ 已儲存備用外部 API Key" : "已清除備用外部 API Key（續用免 Key 內建 AI）");
+      });
+    }
+
+    // V 12: Puter.js Login Gate, Offline Bypass & Account Pill
+    const puterSignInBtn = document.getElementById("btn-puter-signin");
+    if (puterSignInBtn) {
+      puterSignInBtn.addEventListener("click", async () => {
+        if (!navigator.onLine) {
+          showLoginGate("目前無網絡連線，請點擊下方按鈕進入離線應急模式。");
+          return;
+        }
+        if (!window.puter || !window.puter.auth) {
+          showLoginGate("正在載入雲端登入元件，請稍後再試或重新整理頁面。");
+          return;
+        }
+        puterSignInBtn.disabled = true;
+        const statusEl = document.getElementById("login-gate-status");
+        if (statusEl) statusEl.textContent = "⏳ 正在開啟安全登入視窗（支援 Google 一鍵登入）...";
+        try {
+          await window.puter.auth.signIn();
+          await onPuterSignedInSuccess();
+        } catch (err) {
+          if (statusEl) statusEl.textContent = `⚠️ 尚未完成登入（${err?.message || "已取消"}），請再試一次。`;
+        } finally {
+          puterSignInBtn.disabled = false;
+        }
+      });
+    }
+
+    const offlineBypassBtn = document.getElementById("btn-puter-offline-bypass");
+    if (offlineBypassBtn) {
+      offlineBypassBtn.addEventListener("click", () => {
+        offlineEmergencyMode = true;
+        hideLoginGate();
+        updatePuterAccountPill();
+        showToast("📡 已進入離線應急模式（本地 900 題＋24 組運算模型照常可用，連網後將自動補同步）");
+      });
+    }
+
+    const accountPill = document.getElementById("btn-puter-account-pill");
+    if (accountPill) {
+      accountPill.addEventListener("click", async () => {
+        if (puterSignedIn && window.puter && window.puter.auth) {
+          if (window.confirm(`目前登入帳號：${puterUsername || "已登入用戶"}\n資料已自動同步至雲端。\n\n確定要登出嗎？`)) {
+            try {
+              await window.puter.auth.signOut();
+            } catch (e) {}
+            puterSignedIn = false;
+            puterUsername = "";
+            updatePuterAccountPill();
+            showLoginGate("你已安全登出，重新登入即可恢復自動雲端同步。");
+          }
+        } else {
+          showLoginGate();
+        }
+      });
+    }
+
+    window.addEventListener("online", () => {
+      updatePuterAccountPill();
+      if (!puterSignedIn && offlineEmergencyMode) {
+        showLoginGate("🌐 網絡已恢復！請完成登入以自動合併並同步你剛才離線的刷題進度。");
+      } else if (puterSignedIn) {
+        syncStateToPuterCloudNow();
+        showToast("🌐 網絡已恢復，已自動補同步至雲端！");
+      }
+    });
+
+    window.addEventListener("offline", () => {
+      updatePuterAccountPill();
+      const offlineBtn = document.getElementById("btn-puter-offline-bypass");
+      if (offlineBtn) offlineBtn.hidden = false;
+    });
   }
 
   function registerServiceWorker() {
@@ -5015,4 +5457,5 @@ ${ansText ? `學生作答文字（${overrideAnswerText !== null ? "學生已手�
   registerServiceWorker();
   updateChrome();
   renderQuizView(true);
+  initPuterAuthAndSync();
 })();
