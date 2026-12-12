@@ -8,7 +8,7 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v9";
+  const APP_VERSION = "V 11";
   const STORAGE_KEY = "hkdse_econ_5star_spa_v2";
   const ENGINE_CONFIG_KEY = "hkdse_econ_5star_engine_v1";
   const SET_SIZE = 20;
@@ -83,6 +83,14 @@
 
   // Pending photo snap base64 state
   let pendingSnapImageDataUrl = null;
+
+  // V 11: Photo LQ Grading & Two-Section Notebook Filter State
+  let pendingLqQImageDataUrl = null;
+  let pendingLqAnsImages = [];
+  let selectedLqMaxMarks = "auto";
+  let lastLqRecord = null;
+  let activeNbUnitFilter = "all";
+  let activeNbStatusFilter = "all";
 
   // ==================== UTILITIES ====================
   function formatDate(d = new Date()) {
@@ -289,7 +297,9 @@
 6. 香港銀行三級制與貨幣供應：持牌銀行（LB，唯一可開往來支票戶口）、有限制牌照銀行（RLB，最低存款 50 萬港元）、接受存款公司（DTC，最低存款 10 萬港元及最少 3 個月）；M1＝公眾現金＋LB 往來存款；M2＝M1＋LB 儲蓄/定期存款＋LB 可轉讓存款證；M3＝M2＋RLB/DTC 存款及可轉讓存款證。
 7. 公共財政與稅制：香港直接稅僅包括「薪俸稅、利得稅、物業稅」；「差餉（Rates）」與「印花稅」屬間接稅；判別累進／比例／累退稅唯一準則為「平均稅率（稅額÷收入）」隨收入的變化。
 8. 國際貿易與收支平衡（BOP）：買賣股票／債券計入「金融帳」非經常帳；整體 BOP 盈餘（+K）代表官方儲備資產「增加」K（BOP 會計表記作負值 −K）；香港聯繫匯率制度下喪失獨立貨幣政策。
-9. 絕對唯一性原則：每題必須「有且只有一個」毫無爭議的唯一正確選項，其餘三個干擾項必須在考評局標準下明確為錯誤。所有回應必須使用繁體中文（核心術語附英文對照）。`;
+9. 強制先核實後輸出（step0_selfVerification）：批改長題目（LQ）、影題即析（MC）或生成新題時，嚴禁跳步搶答，必須先在內部核對所有數字、年份、條件與圖表軸線（如名義 vs 實質、短缺 vs 過剩、平均成本 vs 邊際成本），獨立推導完整因果鏈並對照考評局評分紅線（畫圖必須有完整軸線全稱、移動箭嘴、均衡點與虛線座標；不接受無推論跳步）。
+10. HKEAA 錯別字寬容評分與潦草手寫辨識原則：批改學生長題目手寫作答時，一般日常連接詞、形容詞、同音字或筆劃微瑕的錯別字（不影響經濟學原意者）一律不扣分，絕不捉字蝨；只有當「關鍵經濟學核心術語（Keywords）」寫錯並導致概念改變時（如「需求量下降」寫成「需求下降」、「總需求」寫成「需求」、「實質產出」寫成「名義產出」、「平均成本」寫成「邊際成本」）才扣分並明確指明該術語。面對潦草手寫字跡切勿輕易拒答，必須結合上下文與 DSE 經濟術語盡力合理推斷還原，並對估計字詞以 [估計：XX] 溫和標註。
+11. 絕對唯一性原則：每道 MC 題必須「有且只有一個」毫無爭議的唯一正確選項。所有回應必須使用繁體中文（核心術語附英文對照）。`;
 
   const AI_QUESTION_RESPONSE_SCHEMA = {
     type: "ARRAY",
@@ -412,7 +422,7 @@
     properties: {
       step_by_step_verification: {
         type: "STRING",
-        description: "強制思維鏈：先列出題目核心經濟原理、公式代入與圖表方向，再逐一檢驗 A、B、C、D 四個選項的對錯，最後才鎖定唯一正確答案。"
+        description: "step0_selfVerification 強制思維鏈：先逐字核對題目數據/年份/軸線標籤，再完整推導所涉 HKEAA 經濟學原理與公式，最後逐一驗證 A/B/C/D 四選項對錯，才鎖定唯一正確答案。"
       },
       unitId: { type: "INTEGER" },
       unitName: { type: "STRING" },
@@ -446,6 +456,106 @@
       "mnemonicChant"
     ]
   };
+
+  const LQ_GRADE_RESPONSE_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+      step0_selfVerification: {
+        type: "STRING",
+        description: "強制考評局標準核實步驟：先逐字核對題目數據、年份、條件與圖表軸線標籤，獨立推算完整因果鏈與給分結構，對照 HKEAA 評分紅線及非關鍵錯別字免扣分原則，確認無誤後才輸出評分。"
+      },
+      unitId: { type: "INTEGER" },
+      unitName: { type: "STRING" },
+      questionSummary: { type: "STRING" },
+      recognizedHandwriting: {
+        type: "STRING",
+        description: "盡最大努力結合經濟語境辨識並還原的學生手寫作答全文（含塗改箭嘴）；對於極度潦草靠語境估計出來的字詞，請以 [估計：XX] 溫和標註。"
+      },
+      estimatedWordsNote: {
+        type: "STRING",
+        description: "簡要列出以 [估計：XX] 推斷的字詞提示（若無則寫「字跡清晰，無需估計」）。"
+      },
+      isUnreadableImage: { type: "BOOLEAN" },
+      score: { type: "NUMBER" },
+      maxMarks: { type: "INTEGER" },
+      scoreRationale: {
+        type: "STRING",
+        description: "客觀說明得分理據，並明確體現非關鍵錯別字免扣分原則（若因關鍵經濟術語寫錯扣分必須指明）。"
+      },
+      earnedPoints: {
+        type: "ARRAY",
+        items: { type: "STRING" },
+        description: "已獲分的關鍵點陣列（每點註明獲得分數如 [+1分]）。"
+      },
+      deductedPoints: {
+        type: "ARRAY",
+        items: { type: "STRING" },
+        description: "被扣分的考評盲點陣列（因果斷鏈、關鍵經濟術語錯誤、或漏答重點）。"
+      },
+      diagramAudit: {
+        type: "STRING",
+        description: "手繪經濟圖表體檢（檢查 X/Y 軸完整中英文全稱、曲線移動箭嘴、均衡點標示與虛線座標；若本題毋須畫圖則填「本題毋須畫圖」）。"
+      },
+      modelAnswer: {
+        type: "STRING",
+        description: "精簡、完全符合 HKDSE 5** 考評標準、可直接背誦的滿分示範答案（若需畫圖則附標準作圖檢查清單）。"
+      },
+      mnemonicTitle: { type: "STRING" },
+      mnemonicChant: { type: "STRING" }
+    },
+    required: [
+      "step0_selfVerification",
+      "unitId",
+      "unitName",
+      "questionSummary",
+      "recognizedHandwriting",
+      "estimatedWordsNote",
+      "isUnreadableImage",
+      "score",
+      "maxMarks",
+      "scoreRationale",
+      "earnedPoints",
+      "deductedPoints",
+      "diagramAudit",
+      "modelAnswer",
+      "mnemonicTitle",
+      "mnemonicChant"
+    ],
+    propertyOrdering: [
+      "step0_selfVerification",
+      "unitId",
+      "unitName",
+      "questionSummary",
+      "recognizedHandwriting",
+      "estimatedWordsNote",
+      "isUnreadableImage",
+      "score",
+      "maxMarks",
+      "scoreRationale",
+      "earnedPoints",
+      "deductedPoints",
+      "diagramAudit",
+      "modelAnswer",
+      "mnemonicTitle",
+      "mnemonicChant"
+    ]
+  };
+
+  const DEEP_REVIEW_RESPONSE_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+      step0_selfVerification: { type: "STRING" },
+      verdict: { type: "STRING", description: "覆核結論（例如：「✅ 經二次獨立推導核實，原答案／評分完全無誤」或「⚠️ 發現潛在修正點，詳見下方依據」）。" },
+      detailedJustification: { type: "STRING", description: "嚴謹逐點解釋 HKEAA 考評依據、公式／因果鏈與常見爭議辨析。" },
+      suggestedCorrection: { type: "STRING", description: "如有需要修正之處請明確寫出；若原結論正確則寫「維持原答案／原評分」。" }
+    },
+    required: ["step0_selfVerification", "verdict", "detailedJustification", "suggestedCorrection"],
+    propertyOrdering: ["step0_selfVerification", "verdict", "detailedJustification", "suggestedCorrection"]
+  };
+
+  async function callBuiltinAI(opts) {
+    return callGeminiStructured(opts);
+  }
 
   async function callGeminiStructured({ apiKey, model, parts, responseSchema, temperature = 0.4 }) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -786,6 +896,8 @@ ${JSON.stringify(payload)}`;
       savedMnemonicIds: [], // Strictly Opt-in! Starts empty.
       customMnemonics: [], // User-created or Snap-saved mnemonics
       snapRecords: [], // Photo Snap 3-section diagnostic history
+      lqMistakes: [], // V 11: Paper 2 LQ Mistake Book (Part 2)
+      lqHistory: [], // V 11: Paper 2 LQ Grading History
       cycleUnitQuotas: cycleUnitQuotas,
       cycleSets: [firstSetIds, [], [], [], []],
       customQuestions: customQuestions,
@@ -875,6 +987,8 @@ ${JSON.stringify(payload)}`;
       if (!Array.isArray(parsed.savedMnemonicIds)) parsed.savedMnemonicIds = [];
       if (!Array.isArray(parsed.customMnemonics)) parsed.customMnemonics = [];
       if (!Array.isArray(parsed.snapRecords)) parsed.snapRecords = [];
+      if (!Array.isArray(parsed.lqMistakes)) parsed.lqMistakes = [];
+      if (!Array.isArray(parsed.lqHistory)) parsed.lqHistory = [];
       if (!parsed.activeSession.flagged) parsed.activeSession.flagged = {};
 
       const hasAllActive = parsed.activeSession.questionIds.every(
@@ -889,7 +1003,12 @@ ${JSON.stringify(payload)}`;
 
   function saveState() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const serialized = JSON.stringify(state);
+      localStorage.setItem(STORAGE_KEY, serialized);
+      // Optional Puter.js cloud KV mirror if Puter SDK is loaded & signed in
+      if (window.puter && window.puter.kv && typeof window.puter.kv.set === "function") {
+        window.puter.kv.set("econ_5star_sync_data", serialized).catch(() => {});
+      }
     } catch (e) {
       console.warn("Failed to persist state:", e);
     }
@@ -1177,8 +1296,12 @@ ${JSON.stringify(payload)}`;
     return covered;
   }
 
-  function getTotalMistakesCount() {
+  function getTotalMcMistakesCount() {
     return (state.notebooks || []).reduce((sum, nb) => sum + nb.mistakes.length, 0);
+  }
+
+  function getTotalMistakesCount() {
+    return getTotalMcMistakesCount() + (state.lqMistakes || []).length;
   }
 
   function getSavedMnemonicsTotalCount() {
@@ -1190,6 +1313,8 @@ ${JSON.stringify(payload)}`;
   function updateChrome() {
     const versionBadge = document.getElementById("app-version-badge");
     if (versionBadge) versionBadge.textContent = APP_VERSION;
+    const footerVer = document.getElementById("footer-version-text");
+    if (footerVer) footerVer.textContent = APP_VERSION;
 
     const mistakeCountEl = document.getElementById("nav-mistake-count");
     if (mistakeCountEl) mistakeCountEl.textContent = String(getTotalMistakesCount());
@@ -1279,6 +1404,8 @@ ${JSON.stringify(payload)}`;
       }
     } else if (viewName === "snap") {
       renderSnapView();
+    } else if (viewName === "lq") {
+      renderLqView();
     } else if (viewName === "mnemonics") {
       renderMnemonicsView();
     } else if (viewName === "reports") {
@@ -1531,6 +1658,18 @@ ${JSON.stringify(payload)}`;
           <div class="exp-pitfall">💡 避坑口訣：${escapeHtml(q.pitfallTip)}</div>
 
           ${renderOptInMnemonicHTML(matchedMn)}
+          ${
+            q.sourceType === "AI"
+              ? `
+            <div class="deep-verify-bar">
+              <button type="button" class="btn-deep-verify" id="btn-deep-verify-ai-mc">
+                🔍 對答案有疑問？觸發二次深度覆核
+              </button>
+            </div>
+            <div id="ai-mc-deep-verify-box"></div>
+          `
+              : ""
+          }
         </div>
       `;
     }
@@ -1596,6 +1735,19 @@ ${JSON.stringify(payload)}`;
 
     bindDiagramZoomHandlers(quizStage);
     bindOptInMnemonicButtons(quizStage);
+
+    const deepVerifyAiMcBtn = document.getElementById("btn-deep-verify-ai-mc");
+    if (deepVerifyAiMcBtn) {
+      deepVerifyAiMcBtn.addEventListener("click", () => {
+        const box = document.getElementById("ai-mc-deep-verify-box");
+        runDeepSecondPassReview({
+          triggerBtn: deepVerifyAiMcBtn,
+          resultBox: box,
+          contextLabel: "AI 原創 MC 題目與答案",
+          promptText: `請以 HKEAA HKDSE 經濟科最高評卷標準，對以下 AI 生成的 MC 題目與官方答案進行二次獨立深度覆核：\n題目：${q.question}\n選項：A. ${q.options.A} | B. ${q.options.B} | C. ${q.options.C} | D. ${q.options.D}\n原定正確答案：${q.correctAnswer}\n原定推論：${(q.stepByStepLogic || []).join("；")}`
+        });
+      });
+    }
 
     const flagBtn = document.getElementById("btn-flag-guess");
     if (flagBtn) {
@@ -2498,6 +2650,13 @@ ${JSON.stringify(payload)}`;
             ${mnObj ? renderOptInMnemonicHTML(mnObj) : ""}
           </div>
         </div>
+
+        <div class="deep-verify-bar no-print">
+          <button type="button" class="btn-deep-verify" data-snap-deep-verify="${escapeHtml(rec.id)}">
+            🔍 對答案有疑問？觸發二次深度覆核
+          </button>
+        </div>
+        <div class="snap-deep-verify-box no-print" data-snap-verify-box="${escapeHtml(rec.id)}"></div>
       </article>
     `;
   }
@@ -2543,6 +2702,26 @@ ${JSON.stringify(payload)}`;
         saveState();
         renderSnapView();
         showToast("已刪除該筆影題紀錄");
+      });
+    });
+
+    bindSnapDeepVerifyButtons(listEl, records);
+  }
+
+  function bindSnapDeepVerifyButtons(container, records) {
+    if (!container) return;
+    container.querySelectorAll("[data-snap-deep-verify]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rec = (records || []).find((r) => r.id === btn.dataset.snapDeepVerify);
+        if (!rec) return;
+        const box = container.querySelector(`[data-snap-verify-box="${rec.id}"]`);
+        runDeepSecondPassReview({
+          triggerBtn: btn,
+          resultBox: box,
+          contextLabel: "影題即析（MC）結果",
+          imageDataUrls: rec.imageDataUrl ? [rec.imageDataUrl] : [],
+          promptText: `請以 HKEAA HKDSE 經濟科最高評卷標準，對以下「影題即析 MC」的答案與解析進行二次深度覆核：\n題目摘要：${rec.questionSummary || "見圖片"}\n學生原選：${rec.myAns || "未選"}\n原定正確答案：${rec.correctAns}\n原定盲點分析：${rec.whyWrong}\n原定推論：${rec.howCorrect}`
+        });
       });
     });
   }
@@ -2648,12 +2827,476 @@ ${qText ? `學生補充題目文字／疑問：${qText}` : ""}
       if (liveBox) {
         liveBox.innerHTML = `<div style="margin-bottom:20px;">${renderSnapCardHTML(snapRec, false)}</div>`;
         bindOptInMnemonicButtons(liveBox);
+        bindSnapDeepVerifyButtons(liveBox, [snapRec]);
       }
       renderSnapView();
       showToast("✅ 已完成三段式診斷並自動保存至下方影題筆記紀錄！");
     } catch (err) {
       if (liveBox) liveBox.innerHTML = "";
       showToast(`❌ 影題解析失敗（${err.message}），請檢查網絡或 Gemini API Key`);
+    } finally {
+      if (runBtn) runBtn.disabled = false;
+    }
+  }
+
+  // ==================== V 11: DEEP SECOND-PASS REVIEW & PHOTO LQ GRADING ====================
+  async function runDeepSecondPassReview({ triggerBtn, resultBox, contextLabel, promptText, imageDataUrls = [] }) {
+    const apiKey = (engineConfig.geminiApiKey || "").trim();
+    if (!apiKey) {
+      showToast("🔑 請先在「⚙️ 出題引擎」或上方輸入框設定免費 Google Gemini API Key！");
+      return;
+    }
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "🔍 正在啟動 HKEAA 二次深度覆核...";
+    }
+    if (resultBox) {
+      resultBox.innerHTML = `
+        <div class="deep-verify-result">
+          <strong>⏳ 正在以 HKDSE 首席閱卷員模式進行二次獨立推導與覆核...</strong>
+        </div>
+      `;
+    }
+
+    try {
+      const parts = [];
+      (imageDataUrls || []).forEach((dataUrl) => {
+        if (!dataUrl || typeof dataUrl !== "string") return;
+        const commaIdx = dataUrl.indexOf(",");
+        const mimeMatch = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+        if (commaIdx > 0) {
+          parts.push({
+            inlineData: {
+              mimeType: mimeMatch ? mimeMatch[1] : "image/jpeg",
+              data: dataUrl.slice(commaIdx + 1)
+            }
+          });
+        }
+      });
+
+      parts.push({
+        text: `學生對「${contextLabel}」有疑問，要求觸發二次深度覆核（Two-Pass Verification）。
+請先在 step0_selfVerification 重新獨立推算所有數據、圖表軸線、因果鏈與 HKEAA 評分紅線（記住：非關鍵錯別字免扣分，只嚴查關鍵經濟術語），確認原結論是否完全正確或存在需要修正的地方。
+
+${promptText}`
+      });
+
+      const model = engineConfig.geminiModel || "gemini-2.5-flash";
+      const res = await callBuiltinAI({
+        apiKey,
+        model,
+        parts,
+        responseSchema: DEEP_REVIEW_RESPONSE_SCHEMA,
+        temperature: 0.1
+      });
+
+      if (resultBox) {
+        resultBox.innerHTML = `
+          <div class="deep-verify-result">
+            <h5>🔍 HKEAA 二次深度覆核報告</h5>
+            <div style="font-weight:800; margin-bottom:6px;">${escapeHtml(res.verdict || "")}</div>
+            <div style="white-space:pre-line; margin-bottom:8px;">${escapeHtml(res.detailedJustification || "")}</div>
+            <div style="font-weight:700; color:#312e81;">📌 覆核建議：${escapeHtml(res.suggestedCorrection || "維持原結論")}</div>
+          </div>
+        `;
+      }
+      showToast("✅ 二次深度覆核完成！");
+    } catch (err) {
+      if (resultBox) {
+        resultBox.innerHTML = `<div class="deep-verify-result">❌ 二次深度覆核失敗（${escapeHtml(err.message)}），請稍後再試。</div>`;
+      }
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = "🔍 對答案有疑問？觸發二次深度覆核";
+      }
+    }
+  }
+
+  function renderLqView() {
+    const apiBar = document.getElementById("lq-api-bar");
+    if (apiBar) {
+      apiBar.hidden = Boolean((engineConfig.geminiApiKey || "").trim());
+    }
+    renderLqAnsPreviews();
+  }
+
+  function renderLqAnsPreviews() {
+    const wrap = document.getElementById("lq-ans-previews");
+    const clearBtn = document.getElementById("btn-lq-ans-clear");
+    if (!wrap) return;
+    if (!pendingLqAnsImages || pendingLqAnsImages.length === 0) {
+      wrap.hidden = true;
+      wrap.innerHTML = "";
+      if (clearBtn) clearBtn.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    if (clearBtn) clearBtn.hidden = false;
+    wrap.innerHTML = pendingLqAnsImages
+      .map(
+        (url, idx) => `
+        <div class="lq-ans-thumb-wrap">
+          <img src="${escapeHtml(url)}" alt="手寫作答第 ${idx + 1} 頁" data-lq-ans-zoom="${idx}" />
+          <button type="button" class="lq-ans-thumb-del" data-lq-ans-del="${idx}" title="移除此頁">✕</button>
+        </div>
+      `
+      )
+      .join("");
+
+    wrap.querySelectorAll("[data-lq-ans-zoom]").forEach((img) => {
+      img.addEventListener("click", () => {
+        const u = pendingLqAnsImages[Number(img.dataset.lqAnsZoom)];
+        if (u) openDiagramLightbox(`<img src="${escapeHtml(u)}" alt="手寫作答原圖" />`);
+      });
+    });
+
+    wrap.querySelectorAll("[data-lq-ans-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        pendingLqAnsImages.splice(Number(btn.dataset.lqAnsDel), 1);
+        renderLqAnsPreviews();
+      });
+    });
+  }
+
+  function saveLqToMistakeBook(rec, forceSave = false) {
+    if (!rec) return false;
+    if (!state.lqMistakes) state.lqMistakes = [];
+    const existingIdx = state.lqMistakes.findIndex((m) => m.id === rec.id);
+    const shouldAdd = forceSave || Number(rec.score) < Number(rec.maxMarks);
+    if (!shouldAdd) return false;
+
+    const entry = {
+      ...rec,
+      type: "LQ",
+      reviewStatus: existingIdx >= 0 ? state.lqMistakes[existingIdx].reviewStatus : "unmastered"
+    };
+
+    if (existingIdx >= 0) {
+      state.lqMistakes[existingIdx] = entry;
+    } else {
+      state.lqMistakes.unshift(entry);
+    }
+    scheduleSrsForQuestion(`LQ-${entry.id}`, entry.reviewStatus);
+    saveState();
+    updateChrome();
+    return true;
+  }
+
+  function renderLqReportHTML(rec) {
+    const isFull = Number(rec.score) >= Number(rec.maxMarks);
+    const ratio = Number(rec.maxMarks) > 0 ? Number(rec.score) / Number(rec.maxMarks) : 0;
+    const bannerCls = isFull ? "is-full" : ratio < 0.6 ? "is-low" : "";
+    const badgeCls = isFull ? "full" : ratio < 0.6 ? "low" : "mid";
+    const alreadyInMistakes = (state.lqMistakes || []).some((m) => m.id === rec.id);
+
+    const mnObj = rec.mnemonicId
+      ? (state.customMnemonics || []).find((c) => c.id === rec.mnemonicId) || {
+          id: rec.mnemonicId,
+          title: rec.mnemonicTitle || "LQ 速記口訣",
+          chant: rec.mnemonicChant || ""
+        }
+      : null;
+
+    return `
+      <article class="lq-report-card" data-lq-report-id="${escapeHtml(rec.id)}">
+        <!-- 0. Editable OCR Handwriting Confirmation Box -->
+        <div class="lq-ocr-box">
+          <div class="lq-ocr-header">
+            <h4>📝 AI 辨識到的手寫作答內容（可直接點擊修改錯字後重改）</h4>
+            <button type="button" class="btn-secondary btn-sm" id="btn-lq-regrade-ocr">
+              🔄 修正文字並重新核實評分
+            </button>
+          </div>
+          <textarea id="lq-ocr-textarea" class="lq-ocr-textarea">${escapeHtml(rec.recognizedHandwriting || "")}</textarea>
+          <div class="lq-ocr-note">
+            <span>🔎 語境估計備註：${escapeHtml(rec.estimatedWordsNote || "已盡力結合經濟學上下文還原")}</span>
+            <span>💡 若個別字詞估計偏差，直接修改上方文字再按「重新核實評分」，毋須重拍！</span>
+          </div>
+        </div>
+
+        <!-- 1. Verified Estimated Score Banner -->
+        <div class="lq-score-banner ${bannerCls}">
+          <div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+              <span class="badge badge-unit">${escapeHtml(rec.unitName || "HKDSE Economics")}</span>
+              <span class="lq-score-badge ${badgeCls}">🏆 預計得分：${escapeHtml(rec.score)} / ${escapeHtml(rec.maxMarks)} 分</span>
+              ${
+                alreadyInMistakes
+                  ? `<span class="badge" style="background:#fef2f2; color:#be123c; border:1px solid #fecdd3;">📌 已收錄至錯題簿 Part 2 ＋ SRS 排程</span>`
+                  : ""
+              }
+            </div>
+            <div class="lq-score-big">預計得分：${escapeHtml(rec.score)} / ${escapeHtml(rec.maxMarks)} 分</div>
+            <div style="font-size:0.86rem; color:var(--ink-secondary); margin-top:4px; line-height:1.55;">
+              ${escapeHtml(rec.scoreRationale || "")}
+            </div>
+          </div>
+          ${
+            isFull && !alreadyInMistakes
+              ? `<button type="button" class="btn-secondary btn-sm" id="btn-lq-save-full-mark">📌 雖然滿分，仍收入錯題簿作範文參考</button>`
+              : ""
+          }
+        </div>
+
+        <!-- 2. Mark-by-Mark Breakdown -->
+        <div class="lq-section-block">
+          <h4>✅ 得分點與 ❌ 扣分位逐項拆解（Mark-by-Mark Breakdown）</h4>
+          <ul class="lq-point-list">
+            ${(rec.earnedPoints || [])
+              .map((p) => `<li class="lq-point-item earned">✔️ ${escapeHtml(p)}</li>`)
+              .join("")}
+            ${(rec.deductedPoints || [])
+              .map((p) => `<li class="lq-point-item deducted">❌ ${escapeHtml(p)}</li>`)
+              .join("")}
+          </ul>
+          ${
+            rec.diagramAudit && rec.diagramAudit !== "本題毋須畫圖"
+              ? `<div class="lq-diagram-audit"><strong>📈 手繪圖表體檢：</strong>${escapeHtml(rec.diagramAudit)}</div>`
+              : ""
+          }
+        </div>
+
+        <!-- 3. 5** Model Answer -->
+        <div class="lq-section-block model-ans">
+          <h4>🌟 5** 滿分標準示範答案（Model Answer）</h4>
+          <div style="white-space:pre-line; font-size:0.9rem; line-height:1.68; color:#064e3b;">${escapeHtml(rec.modelAnswer || "")}</div>
+        </div>
+
+        <!-- 4. Opt-in Mnemonic -->
+        <div class="lq-section-block tip-block">
+          <h4>💡 易記口訣（自由勾選收入小筆記）</h4>
+          <div style="font-size:0.9rem; margin-bottom:6px;">
+            <strong>${escapeHtml(rec.mnemonicTitle || "5** 速記口訣")}：</strong>${escapeHtml(rec.mnemonicChant || "")}
+          </div>
+          ${mnObj ? renderOptInMnemonicHTML(mnObj) : ""}
+        </div>
+
+        <!-- Deep Second-Pass Review -->
+        <div class="deep-verify-bar">
+          <button type="button" class="btn-deep-verify" id="btn-lq-deep-verify">
+            🔍 對答案有疑問？觸發二次深度覆核
+          </button>
+          <span style="font-size:0.78rem; color:var(--ink-muted);">已通過 step0_selfVerification 考評紅線核實</span>
+        </div>
+        <div id="lq-deep-verify-box"></div>
+      </article>
+    `;
+  }
+
+  function bindLqLiveReportHandlers(rec) {
+    const liveBox = document.getElementById("lq-live-result");
+    if (!liveBox || !rec) return;
+    bindOptInMnemonicButtons(liveBox);
+
+    const regradeBtn = document.getElementById("btn-lq-regrade-ocr");
+    if (regradeBtn) {
+      regradeBtn.addEventListener("click", () => {
+        const editedText = (document.getElementById("lq-ocr-textarea")?.value || "").trim();
+        runLqPhotoGrading({ overrideAnswerText: editedText, existingId: rec.id });
+      });
+    }
+
+    const saveFullBtn = document.getElementById("btn-lq-save-full-mark");
+    if (saveFullBtn) {
+      saveFullBtn.addEventListener("click", () => {
+        saveLqToMistakeBook(rec, true);
+        liveBox.innerHTML = renderLqReportHTML(rec);
+        bindLqLiveReportHandlers(rec);
+        showToast("📌 已收入「我的錯題簿 Part 2：Paper 2 LQ 區」作滿分範文參考！");
+      });
+    }
+
+    const deepBtn = document.getElementById("btn-lq-deep-verify");
+    if (deepBtn) {
+      deepBtn.addEventListener("click", () => {
+        const box = document.getElementById("lq-deep-verify-box");
+        const imgs = [];
+        if (rec.questionImage) imgs.push(rec.questionImage);
+        (rec.answerImages || []).forEach((u) => imgs.push(u));
+        runDeepSecondPassReview({
+          triggerBtn: deepBtn,
+          resultBox: box,
+          contextLabel: "Paper 2 LQ 長題目批改報告",
+          imageDataUrls: imgs,
+          promptText: `題目摘要：${rec.questionSummary}\n學生作答原文：${rec.recognizedHandwriting}\n原核定分數：${rec.score} / ${rec.maxMarks} 分\n原得分理據：${rec.scoreRationale}\n原得分點：${(rec.earnedPoints || []).join("；")}\n原扣分位：${(rec.deductedPoints || []).join("；")}\n原滿分示範答案：${rec.modelAnswer}`
+        });
+      });
+    }
+  }
+
+  async function runLqPhotoGrading(options = {}) {
+    const { overrideAnswerText = null, existingId = null } = options;
+    const apiKey = (engineConfig.geminiApiKey || "").trim();
+    if (!apiKey) {
+      const apiBar = document.getElementById("lq-api-bar");
+      if (apiBar) apiBar.hidden = false;
+      showToast("🔑 請先在上方貼上免費 Google Gemini API Key 以啟用影相改 LQ！");
+      return;
+    }
+
+    const qText = (document.getElementById("input-lq-q-text")?.value || "").trim();
+    const ansText =
+      overrideAnswerText !== null
+        ? overrideAnswerText
+        : (document.getElementById("input-lq-ans-text")?.value || "").trim();
+
+    if (!pendingLqQImageDataUrl && !qText && !(existingId && lastLqRecord)) {
+      showToast("⚠️ 請先在上傳區 A 拍下／選擇長題目圖片，或貼上題目文字！");
+      return;
+    }
+
+    const qImgToUse = pendingLqQImageDataUrl || (existingId && lastLqRecord ? lastLqRecord.questionImage : null);
+    const ansImgsToUse =
+      overrideAnswerText !== null
+        ? []
+        : pendingLqAnsImages.length > 0
+        ? pendingLqAnsImages.slice()
+        : existingId && lastLqRecord
+        ? lastLqRecord.answerImages || []
+        : [];
+
+    const liveBox = document.getElementById("lq-live-result");
+    const runBtn = document.getElementById("btn-run-lq-grade");
+    if (runBtn) runBtn.disabled = true;
+    if (liveBox) {
+      liveBox.innerHTML = `
+        <div class="ai-loading-card" style="padding:28px 20px; margin-bottom:18px;">
+          <div class="ai-spinner"></div>
+          <h4 style="margin:0;">✍️ HKDSE 5** 閱卷員正在執行 step0_selfVerification 核實與逐分批改...</h4>
+        </div>
+      `;
+    }
+
+    try {
+      const parts = [];
+      if (qImgToUse) {
+        const cIdx = qImgToUse.indexOf(",");
+        const mMatch = qImgToUse.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+        parts.push({ text: "【附件 A：Paper 2 長題目圖片】" });
+        parts.push({
+          inlineData: {
+            mimeType: mMatch ? mMatch[1] : "image/jpeg",
+            data: qImgToUse.slice(cIdx + 1)
+          }
+        });
+      }
+      ansImgsToUse.forEach((imgUrl, i) => {
+        const cIdx = imgUrl.indexOf(",");
+        const mMatch = imgUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+        parts.push({ text: `【附件 B-${i + 1}：學生手寫作答／Goodnotes 圖片】` });
+        parts.push({
+          inlineData: {
+            mimeType: mMatch ? mMatch[1] : "image/jpeg",
+            data: imgUrl.slice(cIdx + 1)
+          }
+        });
+      });
+
+      const marksInstruction =
+        selectedLqMaxMarks === "auto"
+          ? "由你根據 HKDSE Paper 2 題型結構自動核定合理滿分（通常 2 至 8 分）"
+          : `本題滿分固定為 ${selectedLqMaxMarks} 分`;
+
+      parts.push({
+        text: `請擔任香港考試及評核局（HKEAA）HKDSE 經濟科 Paper 2 長題目（LQ）5** 級別首席閱卷員，對這道長題目及學生作答進行嚴謹批改。
+${qText ? `題目文字／補充：${qText}` : ""}
+${ansText ? `學生作答文字（${overrideAnswerText !== null ? "學生已手動修正確認的最終作答文本，請以此文本為準重新評分！" : "文字作答"}）：${ansText}` : "學生未輸入文字（如亦無手寫圖片，請以 0 分作基準並提供完整 5** 示範答案）。"}
+滿分要求：${marksInstruction}。
+
+【必須嚴格遵守的四大批改鐵律】：
+1. 必須先完成 \`step0_selfVerification\`：逐字核對題目數據、年份、條件與圖表軸線標籤，獨立推算完整因果鏈與給分結構，對照 HKEAA 評分紅線。
+2. 潦草手寫辨識（切勿輕易拒答）：結合經濟學上下文與 HKDSE 術語庫盡最大努力估計還原學生的手寫字跡與塗改箭嘴，並在 \`recognizedHandwriting\` 完整輸出；對極度潦草靠語境估計出來的字詞以 \`[估計：XX]\` 溫和標註。僅當圖片完全黑屏或完全無法辨認題目數字時才設 \`isUnreadableImage: true\`。
+3. 非關鍵錯別字免扣分原則（HKEAA 寬容標準）：一般日常連接詞、形容詞、同音字或筆劃微瑕錯別字（不影響經濟學原意者）一律 0 扣分；只有當「關鍵經濟學核心術語（Keywords）」寫錯導致概念改變時（如需求量下降→需求下降、總需求→需求、實質產出→名義產出、平均成本→邊際成本）才扣分，並在扣分點明確點名該術語。
+4. 圖表體檢：若題目要求畫圖，必須檢查 X/Y 軸完整中英文全稱、曲線移動箭嘴、均衡點標示與虛線座標。`
+      });
+
+      const model = engineConfig.geminiModel || "gemini-2.5-flash";
+      const parsed = await callBuiltinAI({
+        apiKey,
+        model,
+        parts,
+        responseSchema: LQ_GRADE_RESPONSE_SCHEMA,
+        temperature: 0.15
+      });
+
+      if (parsed.isUnreadableImage) {
+        if (liveBox) {
+          liveBox.innerHTML = `
+            <div class="lq-report-card">
+              <h4 style="color:var(--coral); margin-top:0;">⚠️ 圖片過暗或嚴重模糊無法辨識</h4>
+              <p style="margin-bottom:0;">未能辨認題目文字或數字，請在光線充足下重新對焦拍攝，或在上方文字框貼上題目文字再試。</p>
+            </div>
+          `;
+        }
+        return;
+      }
+
+      const unitId = UNIT_MAP.has(Number(parsed.unitId)) ? Number(parsed.unitId) : 1;
+      const mnId = `CUST-LQ-${Date.now().toString(36)}`;
+      if (!state.customMnemonics) state.customMnemonics = [];
+      state.customMnemonics.unshift({
+        id: mnId,
+        unitId,
+        title: String(parsed.mnemonicTitle || "LQ 5** 速記口訣"),
+        chant: String(parsed.mnemonicChant || ""),
+        breakdown: String(parsed.questionSummary || ""),
+        saved: false // Strictly Opt-in!
+      });
+
+      const maxM =
+        selectedLqMaxMarks !== "auto"
+          ? Number(selectedLqMaxMarks)
+          : Math.max(1, Math.round(Number(parsed.maxMarks) || 4));
+      const scoreVal = Math.max(0, Math.min(maxM, Number(parsed.score) || 0));
+
+      const lqRec = {
+        id: existingId || `lq_${Date.now()}`,
+        type: "LQ",
+        date: formatDate(),
+        unitId,
+        unitName: parsed.unitName || (UNIT_MAP.get(unitId) ? UNIT_MAP.get(unitId).name : "HKDSE Economics"),
+        questionSummary: parsed.questionSummary || qText.slice(0, 50) || "Paper 2 長題目",
+        questionImage: qImgToUse,
+        answerImages: existingId && lastLqRecord ? lastLqRecord.answerImages || [] : pendingLqAnsImages.slice(),
+        recognizedHandwriting: parsed.recognizedHandwriting || ansText || "（未提供作答內容）",
+        estimatedWordsNote: parsed.estimatedWordsNote || "",
+        score: scoreVal,
+        maxMarks: maxM,
+        scoreRationale: parsed.scoreRationale || "",
+        earnedPoints: Array.isArray(parsed.earnedPoints) ? parsed.earnedPoints : [],
+        deductedPoints: Array.isArray(parsed.deductedPoints) ? parsed.deductedPoints : [],
+        diagramAudit: parsed.diagramAudit || "本題毋須畫圖",
+        modelAnswer: parsed.modelAnswer || "",
+        mnemonicId: mnId,
+        mnemonicTitle: parsed.mnemonicTitle || "5** 速記口訣",
+        mnemonicChant: parsed.mnemonicChant || ""
+      };
+
+      lastLqRecord = lqRec;
+      if (!state.lqHistory) state.lqHistory = [];
+      const hIdx = state.lqHistory.findIndex((x) => x.id === lqRec.id);
+      if (hIdx >= 0) state.lqHistory[hIdx] = lqRec;
+      else state.lqHistory.unshift(lqRec);
+
+      const autoSaved = saveLqToMistakeBook(lqRec, false);
+      saveState();
+      updateChrome();
+
+      if (liveBox) {
+        liveBox.innerHTML = renderLqReportHTML(lqRec);
+        bindLqLiveReportHandlers(lqRec);
+      }
+
+      if (autoSaved) {
+        showToast(`✅ 批改完成（${scoreVal}/${maxM} 分）！未滿分已自動收錄至「錯題簿 Part 2」＋ SRS 排程！`);
+      } else {
+        spawnConfetti();
+        showToast(`🏆 滿分（${scoreVal}/${maxM} 分）！可自由按按鈕收入錯題簿作範文參考！`);
+      }
+    } catch (err) {
+      if (liveBox) liveBox.innerHTML = "";
+      showToast(`❌ LQ 批改失敗（${err.message}），請檢查網絡或 Gemini API Key`);
     } finally {
       if (runBtn) runBtn.disabled = false;
     }
@@ -3044,90 +3687,410 @@ ${qText ? `學生補充題目文字／疑問：${qText}` : ""}
 
     const statsEl = document.getElementById("shelf-stats");
     const gridEl = document.getElementById("notebooks-grid");
+    const unitSelect = document.getElementById("nb-filter-unit");
+
+    if (unitSelect && unitSelect.options.length <= 1) {
+      UNITS.forEach((u) => {
+        const opt = document.createElement("option");
+        opt.value = String(u.id);
+        opt.textContent = UNIT_DISPLAY_LABELS[u.id] || u.name;
+        unitSelect.appendChild(opt);
+      });
+    }
+    if (unitSelect) unitSelect.value = activeNbUnitFilter;
+
+    document.querySelectorAll("#nb-global-status-pills .filter-pill").forEach((pill) => {
+      pill.classList.toggle("active", pill.dataset.nbStatus === activeNbStatusFilter);
+    });
 
     const totalBooks = state.notebooks.length;
-    const totalMistakes = getTotalMistakesCount();
-    const masteredCount = state.notebooks.reduce(
+    const totalMcMistakes = getTotalMcMistakesCount();
+    const totalLqMistakes = (state.lqMistakes || []).length;
+    const mcMastered = state.notebooks.reduce(
       (sum, nb) => sum + nb.mistakes.filter((m) => m.reviewStatus === "mastered").length,
       0
     );
+    const lqMastered = (state.lqMistakes || []).filter((m) => m.reviewStatus === "mastered").length;
+
+    const mcJumpCount = document.getElementById("nb-jump-mc-count");
+    const lqJumpCount = document.getElementById("nb-jump-lq-count");
+    if (mcJumpCount) mcJumpCount.textContent = String(totalMcMistakes);
+    if (lqJumpCount) lqJumpCount.textContent = String(totalLqMistakes);
 
     statsEl.innerHTML = `
-      <span class="stat-chip">📚 累計分冊：${totalBooks} 本</span>
-      <span class="stat-chip">📌 總收錄：${totalMistakes} 題</span>
-      <span class="stat-chip" style="color:var(--emerald);">✅ 已掌握：${masteredCount} 題</span>
+      <span class="stat-chip">📚 MC 分冊：${totalBooks} 本（${totalMcMistakes} 題）</span>
+      <span class="stat-chip" style="color:#6d28d9;">✍️ LQ 長題目：${totalLqMistakes} 題</span>
+      <span class="stat-chip" style="color:var(--emerald);">✅ 已掌握：${mcMastered + lqMastered} 題</span>
     `;
+
+    // Filter notebooks by shared unit & status filters
+    const filteredNotebooks = state.notebooks.filter((nb) => {
+      if (activeNbUnitFilter === "all" && activeNbStatusFilter === "all") return true;
+      if (nb.isPerfect) return false;
+      return (nb.mistakes || []).some((m) => {
+        const q = getQuestionById(m.questionId);
+        const unitMatch =
+          activeNbUnitFilter === "all" || (q && String(q.unitId) === String(activeNbUnitFilter));
+        const statusMatch =
+          activeNbStatusFilter === "all" || (m.reviewStatus || "unmastered") === activeNbStatusFilter;
+        return unitMatch && statusMatch;
+      });
+    });
 
     if (state.notebooks.length === 0) {
       gridEl.innerHTML = `
         <div class="empty-state">
           <div class="empty-icon">📒</div>
-          <h3>書架暫時未有錯題簿</h3>
+          <h3>第一部分暫時未有 MC 錯題簿</h3>
           <p>完成目前 Set 的 20 道 MC 題後，系統會自動將答錯或點亮「🚩 靠撞」的題目封裝成專屬四宮格錯題簿分冊！</p>
           <button class="btn-primary" id="btn-empty-goto-quiz" style="margin-top:12px;">前往繼續刷題 →</button>
         </div>
       `;
       const goBtn = document.getElementById("btn-empty-goto-quiz");
       if (goBtn) goBtn.addEventListener("click", () => switchView("quiz"));
+    } else if (filteredNotebooks.length === 0) {
+      gridEl.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">🔎</div>
+          <h3>沒有符合篩選條件的 MC 錯題簿</h3>
+          <p>請調整上方的「單元課題」或「複習狀態」篩選條件。</p>
+        </div>
+      `;
+    } else {
+      gridEl.innerHTML = filteredNotebooks
+        .map((nb) => {
+          const title = getNotebookDisplayTitle(nb);
+          const subMetaLine =
+            nb.mode === "custom" && Array.isArray(nb.customUnitIds)
+              ? `${nb.date} ｜ 專項鎖定 ${nb.customUnitIds.length} 個課題`
+              : nb.mode === "traps50"
+              ? `${nb.date} ｜ 50 大高頻陷阱特訓`
+              : `${nb.date} ｜ 第 ${nb.cycleNumber} 輪大循環`;
+          const unmastered = nb.mistakes.filter((m) => m.reviewStatus === "unmastered").length;
+          const partial = nb.mistakes.filter((m) => m.reviewStatus === "partial").length;
+          const mastered = nb.mistakes.filter((m) => m.reviewStatus === "mastered").length;
+
+          return `
+            <article class="notebook-card ${nb.isPerfect ? "perfect-card" : ""}" data-nb-id="${nb.id}">
+              <div class="nb-head">
+                <div>
+                  <h3 class="nb-title">${escapeHtml(title)}</h3>
+                  <div class="nb-date">${escapeHtml(subMetaLine)}</div>
+                </div>
+                <span class="nb-pill ${nb.isPerfect ? "perfect" : "errors"}">
+                  ${nb.isPerfect ? `滿分 ${nb.correctCount}/${nb.totalCount}` : `收錄 ${nb.mistakes.length} 題`}
+                </span>
+              </div>
+
+              <div class="nb-meta">
+                ${
+                  nb.isPerfect
+                    ? `<span>🌟 20 題零失誤零猶豫，達 5** 頂尖水準！</span>`
+                    : `<span>🔴 未懂 ${unmastered}</span><span>🟡 半懂 ${partial}</span><span>🟢 已掌握 ${mastered}</span>`
+                }
+              </div>
+
+              <div class="nb-footer">
+                <span>${nb.isPerfect ? "滿分榮譽紀錄" : "打開 2×2 四宮格錯題簿"}</span>
+                <span>${nb.isPerfect ? "🏆" : "→"}</span>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      gridEl.querySelectorAll(".notebook-card").forEach((card) => {
+        card.addEventListener("click", () => {
+          const nb = state.notebooks.find((n) => n.id === card.dataset.nbId);
+          if (!nb) return;
+          if (nb.isPerfect) {
+            spawnConfetti();
+            showToast(`🏆 全對滿分（${nb.correctCount}/${nb.totalCount}），無錯題紀錄！`);
+            return;
+          }
+          activeNotebookId = nb.id;
+          activeMistakeFilter = activeNbStatusFilter !== "all" ? activeNbStatusFilter : "all";
+          renderNotebookDetail(nb.id);
+        });
+      });
+    }
+
+    // Always render Part 2: Paper 2 LQ Mistakes Section below
+    renderLqMistakesSection();
+  }
+
+  function renderLqMistakeCardHTML(m, forPrint = false) {
+    const isFull = Number(m.score) >= Number(m.maxMarks);
+    const ratio = Number(m.maxMarks) > 0 ? Number(m.score) / Number(m.maxMarks) : 0;
+    const badgeCls = isFull ? "full" : ratio < 0.6 ? "low" : "mid";
+    const status = m.reviewStatus || "unmastered";
+
+    return `
+      <article class="lq-mistake-card" data-lq-mistake-id="${escapeHtml(m.id)}">
+        <div class="lq-mc-top">
+          <div class="lq-mc-meta">
+            <span class="lq-score-badge ${badgeCls}">得分：${escapeHtml(m.score)} / ${escapeHtml(m.maxMarks)} 分</span>
+            <span class="badge badge-unit">${escapeHtml(m.unitName || "HKDSE Economics")}</span>
+            <span style="font-size:0.8rem; color:var(--ink-muted); font-weight:700;">${escapeHtml(m.date || "")}</span>
+          </div>
+          ${
+            !forPrint
+              ? `<button type="button" class="btn-ghost btn-sm no-print" data-del-lq-mistake="${escapeHtml(m.id)}">🗑️ 移除</button>`
+              : ""
+          }
+        </div>
+
+        <div style="font-weight:800; font-size:0.94rem; color:#0f172a; margin-bottom:10px;">
+          📄 題目摘要：${escapeHtml(m.questionSummary || "Paper 2 長題目")}
+        </div>
+
+        ${
+          m.questionImage || (m.answerImages && m.answerImages.length > 0)
+            ? `
+          <div class="lq-mc-photos">
+            ${
+              m.questionImage
+                ? `
+              <div class="lq-photo-pane">
+                <div class="lq-photo-pane-label">📄 題目原圖（點擊放大）</div>
+                <img src="${escapeHtml(m.questionImage)}" alt="長題目圖片" data-lq-zoom-img="1" />
+              </div>
+            `
+                : ""
+            }
+            ${
+              m.answerImages && m.answerImages.length > 0
+                ? `
+              <div class="lq-photo-pane">
+                <div class="lq-photo-pane-label">✍️ 我的手寫作答圖（點擊放大）</div>
+                <img src="${escapeHtml(m.answerImages[0])}" alt="手寫作答圖片" data-lq-zoom-img="1" />
+              </div>
+            `
+                : ""
+            }
+          </div>
+        `
+            : ""
+        }
+
+        ${
+          m.recognizedHandwriting
+            ? `<div class="lq-mc-ocr-preview"><strong>📝 辨識作答文字：</strong>\n${escapeHtml(m.recognizedHandwriting)}</div>`
+            : ""
+        }
+
+        <div class="lq-mc-body-grid">
+          <div class="lq-section-block" style="margin-bottom:0;">
+            <h4>❌ 扣分位拆解</h4>
+            ${
+              (m.deductedPoints || []).length > 0
+                ? `<ul class="lq-point-list">${m.deductedPoints
+                    .map((p) => `<li class="lq-point-item deducted">❌ ${escapeHtml(p)}</li>`)
+                    .join("")}</ul>`
+                : `<div style="font-size:0.86rem; color:var(--emerald); font-weight:700;">🌟 本題取得滿分，無扣分位！</div>`
+            }
+            ${
+              m.diagramAudit && m.diagramAudit !== "本題毋須畫圖"
+                ? `<div class="lq-diagram-audit"><strong>📈 圖表體檢：</strong>${escapeHtml(m.diagramAudit)}</div>`
+                : ""
+            }
+          </div>
+
+          <div class="lq-section-block model-ans" style="margin-bottom:0;">
+            <h4>🌟 5** 滿分示範答案</h4>
+            <div style="white-space:pre-line; font-size:0.86rem; line-height:1.62; color:#064e3b;">${escapeHtml(m.modelAnswer || "")}</div>
+          </div>
+        </div>
+
+        ${
+          !forPrint
+            ? `
+          <div class="lq-mc-footer no-print">
+            <span style="font-size:0.8rem; color:var(--ink-muted); font-weight:700;">SRS 遺忘曲線複習狀態：</span>
+            <div class="review-mark-bar" style="margin-top:0;">
+              <button type="button" class="review-check-btn ${status === "mastered" ? "active-mastered" : ""}" data-lq-status-id="${escapeHtml(m.id)}" data-status="mastered">
+                ${status === "mastered" ? "☑" : "☐"} 已掌握
+              </button>
+              <button type="button" class="review-check-btn ${status === "partial" ? "active-partial" : ""}" data-lq-status-id="${escapeHtml(m.id)}" data-status="partial">
+                ${status === "partial" ? "☑" : "☐"} 半懂
+              </button>
+              <button type="button" class="review-check-btn ${status === "unmastered" ? "active-unmastered" : ""}" data-lq-status-id="${escapeHtml(m.id)}" data-status="unmastered">
+                ${status === "unmastered" ? "☑" : "☐"} 未懂
+              </button>
+            </div>
+          </div>
+        `
+            : ""
+        }
+      </article>
+    `;
+  }
+
+  function renderLqMistakesSection() {
+    const container = document.getElementById("lq-mistakes-grid");
+    if (!container) return;
+
+    const allLq = state.lqMistakes || [];
+    const filtered = allLq.filter((m) => {
+      const unitMatch =
+        activeNbUnitFilter === "all" || String(m.unitId) === String(activeNbUnitFilter);
+      const statusMatch =
+        activeNbStatusFilter === "all" || (m.reviewStatus || "unmastered") === activeNbStatusFilter;
+      return unitMatch && statusMatch;
+    });
+
+    if (allLq.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">✍️</div>
+          <h3>第二部分暫時未有 Paper 2 LQ 長題目錯題</h3>
+          <p>前往「✍️ 影相改 LQ」拍下長題目與手寫作答，凡未滿分即自動收錄到此區並加入 SRS 遺忘曲線排程！</p>
+          <button type="button" class="btn-primary" id="btn-empty-goto-lq" style="margin-top:12px;">前往影相改 LQ →</button>
+        </div>
+      `;
+      const goLq = document.getElementById("btn-empty-goto-lq");
+      if (goLq) goLq.addEventListener("click", () => switchView("lq"));
       return;
     }
 
-    gridEl.innerHTML = state.notebooks
-      .map((nb) => {
-        const title = getNotebookDisplayTitle(nb);
-        const subMetaLine =
-          nb.mode === "custom" && Array.isArray(nb.customUnitIds)
-            ? `${nb.date} ｜ 專項鎖定 ${nb.customUnitIds.length} 個課題`
-            : nb.mode === "traps50"
-            ? `${nb.date} ｜ 50 大高頻陷阱特訓`
-            : `${nb.date} ｜ 第 ${nb.cycleNumber} 輪大循環`;
-        const unmastered = nb.mistakes.filter((m) => m.reviewStatus === "unmastered").length;
-        const partial = nb.mistakes.filter((m) => m.reviewStatus === "partial").length;
-        const mastered = nb.mistakes.filter((m) => m.reviewStatus === "mastered").length;
+    if (filtered.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">🔎</div>
+          <h3>沒有符合篩選條件的 LQ 錯題</h3>
+          <p>請調整上方的「單元課題」或「複習狀態」篩選條件。</p>
+        </div>
+      `;
+      return;
+    }
 
-        return `
-          <article class="notebook-card ${nb.isPerfect ? "perfect-card" : ""}" data-nb-id="${nb.id}">
-            <div class="nb-head">
-              <div>
-                <h3 class="nb-title">${escapeHtml(title)}</h3>
-                <div class="nb-date">${escapeHtml(subMetaLine)}</div>
-              </div>
-              <span class="nb-pill ${nb.isPerfect ? "perfect" : "errors"}">
-                ${nb.isPerfect ? `滿分 ${nb.correctCount}/${nb.totalCount}` : `收錄 ${nb.mistakes.length} 題`}
-              </span>
-            </div>
+    container.innerHTML = filtered.map((m) => renderLqMistakeCardHTML(m, false)).join("");
 
-            <div class="nb-meta">
-              ${
-                nb.isPerfect
-                  ? `<span>🌟 20 題零失誤零猶豫，達 5** 頂尖水準！</span>`
-                  : `<span>🔴 未懂 ${unmastered}</span><span>🟡 半懂 ${partial}</span><span>🟢 已掌握 ${mastered}</span>`
-              }
-            </div>
-
-            <div class="nb-footer">
-              <span>${nb.isPerfect ? "滿分榮譽紀錄" : "打開 2×2 四宮格錯題簿"}</span>
-              <span>${nb.isPerfect ? "🏆" : "→"}</span>
-            </div>
-          </article>
-        `;
-      })
-      .join("");
-
-    gridEl.querySelectorAll(".notebook-card").forEach((card) => {
-      card.addEventListener("click", () => {
-        const nb = state.notebooks.find((n) => n.id === card.dataset.nbId);
-        if (!nb) return;
-        if (nb.isPerfect) {
-          spawnConfetti();
-          showToast(`🏆 全對滿分（${nb.correctCount}/${nb.totalCount}），無錯題紀錄！`);
-          return;
-        }
-        activeNotebookId = nb.id;
-        activeMistakeFilter = "all";
-        renderNotebookDetail(nb.id);
+    container.querySelectorAll("[data-lq-zoom-img]").forEach((img) => {
+      img.addEventListener("click", () => {
+        openDiagramLightbox(`<img src="${escapeHtml(img.src)}" alt="放大檢視" />`);
       });
     });
+
+    container.querySelectorAll("[data-lq-status-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rec = (state.lqMistakes || []).find((x) => x.id === btn.dataset.lqStatusId);
+        if (!rec) return;
+        rec.reviewStatus = btn.dataset.status;
+        scheduleSrsForQuestion(`LQ-${rec.id}`, rec.reviewStatus);
+        saveState();
+        updateChrome();
+        renderNotebooksShelf();
+        const label = rec.reviewStatus === "mastered" ? "已掌握" : rec.reviewStatus === "partial" ? "半懂（3天後重溫）" : "未懂（1天後重溫）";
+        showToast(`✅ LQ 複習標記已更新為「${label}」`);
+      });
+    });
+
+    container.querySelectorAll("[data-del-lq-mistake]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.delLqMistake;
+        state.lqMistakes = (state.lqMistakes || []).filter((x) => x.id !== id);
+        if (state.srsQueue && state.srsQueue[`LQ-${id}`]) delete state.srsQueue[`LQ-${id}`];
+        saveState();
+        updateChrome();
+        renderNotebooksShelf();
+        showToast("已從 LQ 錯題區移除該題");
+      });
+    });
+  }
+
+  function exportCombinedMistakesPdf() {
+    const root = document.getElementById("combined-print-root");
+    if (!root) return;
+
+    const mcItems = [];
+    (state.notebooks || []).forEach((nb) => {
+      (nb.mistakes || []).forEach((m) => {
+        const q = getQuestionById(m.questionId);
+        if (!q) return;
+        const unitMatch = activeNbUnitFilter === "all" || String(q.unitId) === String(activeNbUnitFilter);
+        const statusMatch = activeNbStatusFilter === "all" || (m.reviewStatus || "unmastered") === activeNbStatusFilter;
+        if (unitMatch && statusMatch) mcItems.push({ nb, m, q });
+      });
+    });
+
+    const lqItems = (state.lqMistakes || []).filter((m) => {
+      const unitMatch = activeNbUnitFilter === "all" || String(m.unitId) === String(activeNbUnitFilter);
+      const statusMatch = activeNbStatusFilter === "all" || (m.reviewStatus || "unmastered") === activeNbStatusFilter;
+      return unitMatch && statusMatch;
+    });
+
+    if (mcItems.length === 0 && lqItems.length === 0) {
+      showToast("⚠️ 目前沒有符合條件的 MC 或 LQ 錯題可匯出！");
+      return;
+    }
+
+    let html = "";
+    if (mcItems.length > 0) {
+      html += `<div class="print-chapter-banner">第一部分：MC 錯題精選（共 ${mcItems.length} 題）</div>`;
+      html += mcItems
+        .map(({ nb, m, q }, idx) => {
+          const optLines = ["A", "B", "C", "D"]
+            .map((ltr) => {
+              const mark = ltr === q.correctAnswer ? "✓" : ltr === m.selectedAnswer ? "✗" : "";
+              const cls = ltr === q.correctAnswer ? "is-correct" : ltr === m.selectedAnswer ? "is-wrong" : "";
+              return `<div class="sheet-opt ${cls}"><strong>${ltr}.</strong> ${escapeHtml(q.options[ltr])} ${mark}</div>`;
+            })
+            .join("");
+          return `
+            <article class="mistake-sheet" style="opacity:1; animation:none; margin-bottom:14px;">
+              <div class="sheet-header">
+                <div class="sheet-title-block">
+                  <h3 class="sheet-main-title">【MC 錯題 #${idx + 1}】</h3>
+                  <span class="sheet-set-pill">${escapeHtml(getNotebookDisplayTitle(nb))}</span>
+                </div>
+                <div class="sheet-meta-rows">
+                  <div class="sheet-meta-row">
+                    <span class="meta-item">日期：${escapeHtml(m.date || nb.date)}</span>
+                    <span class="meta-sep">｜</span>
+                    <span class="meta-item">單元：${escapeHtml(q.unit)}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="quadrant-grid">
+                <div class="quadrant q1-grid-bg">
+                  <div class="q-box-title">1. 題目 & 來源（${escapeHtml(formatSourceBadgeText(q))}）</div>
+                  <div class="sheet-q-text">${escapeHtml(q.question)}</div>
+                  ${renderDiagramHTML(q)}
+                  <div class="sheet-opts">${optLines}</div>
+                </div>
+                <div class="quadrant">
+                  <div class="q-box-title">2. 錯因分析（當時點諗？）</div>
+                  <p class="blindspot-text">${escapeHtml(m.blindspotAuto || q.distractorDiagnosis[m.selectedAnswer] || "")}</p>
+                  ${m.userNote ? `<p style="font-size:0.84rem; margin-top:6px;"><strong>個人筆記：</strong>${escapeHtml(m.userNote)}</p>` : ""}
+                </div>
+                <div class="quadrant">
+                  <div class="q-box-title">3. 正確步驟 & 關鍵概念</div>
+                  <ol class="sheet-steps">${(q.stepByStepLogic || []).map((s) => `<li>${escapeHtml(String(s).replace(/^\d+\.\s*/, ""))}</li>`).join("")}</ol>
+                </div>
+                <div class="quadrant q4-tip-box">
+                  <div class="q-box-title">4. 避坑指南 / 技巧</div>
+                  <div class="sheet-pitfall-text">💡 ${escapeHtml(q.pitfallTip)}</div>
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+    }
+
+    if (lqItems.length > 0) {
+      html += `<div class="print-chapter-banner ${mcItems.length > 0 ? "print-chapter-break" : ""}">第二部分：Paper 2 LQ 長題目精選（共 ${lqItems.length} 題）</div>`;
+      html += lqItems.map((m) => renderLqMistakeCardHTML(m, true)).join("");
+    }
+
+    root.innerHTML = html;
+    root.hidden = false;
+    printWithMode("print-mode-combined");
+    setTimeout(() => {
+      root.hidden = true;
+      root.innerHTML = "";
+    }, 800);
   }
 
   function renderNotebookDetail(nbId) {
@@ -3452,11 +4415,11 @@ ${qText ? `學生補充題目文字／疑問：${qText}` : ""}
   }
 
   function printWithMode(modeClass) {
-    document.body.classList.remove("print-mode-snaps", "print-mode-mnemonics");
+    document.body.classList.remove("print-mode-snaps", "print-mode-mnemonics", "print-mode-combined");
     if (modeClass) document.body.classList.add(modeClass);
     window.print();
     setTimeout(() => {
-      document.body.classList.remove("print-mode-snaps", "print-mode-mnemonics");
+      document.body.classList.remove("print-mode-snaps", "print-mode-mnemonics", "print-mode-combined");
     }, 600);
   }
 
@@ -3763,6 +4726,141 @@ ${qText ? `學生補充題目文字／疑問：${qText}` : ""}
 
     const exportPdfBtn = document.getElementById("btn-export-pdf");
     if (exportPdfBtn) exportPdfBtn.addEventListener("click", () => printWithMode(null));
+
+    // V 11: Two-Section Mistake Notebook Jump, Filters & Combined PDF Export
+    const jumpMcBtn = document.getElementById("btn-jump-nb-mc");
+    if (jumpMcBtn) {
+      jumpMcBtn.addEventListener("click", () => {
+        const el = document.getElementById("nb-part-mc");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+    const jumpLqBtn = document.getElementById("btn-jump-nb-lq");
+    if (jumpLqBtn) {
+      jumpLqBtn.addEventListener("click", () => {
+        const el = document.getElementById("nb-part-lq");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+    const nbUnitFilter = document.getElementById("nb-filter-unit");
+    if (nbUnitFilter) {
+      nbUnitFilter.addEventListener("change", () => {
+        activeNbUnitFilter = nbUnitFilter.value || "all";
+        renderNotebooksShelf();
+      });
+    }
+    document.querySelectorAll("#nb-global-status-pills .filter-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        activeNbStatusFilter = pill.dataset.nbStatus || "all";
+        renderNotebooksShelf();
+      });
+    });
+    const combinedPdfBtn = document.getElementById("btn-export-combined-pdf");
+    if (combinedPdfBtn) {
+      combinedPdfBtn.addEventListener("click", exportCombinedMistakesPdf);
+    }
+
+    // V 11: Photo LQ Grading View Events
+    const lqSaveKeyBtn = document.getElementById("btn-lq-save-key");
+    if (lqSaveKeyBtn) {
+      lqSaveKeyBtn.addEventListener("click", () => {
+        const val = (document.getElementById("lq-inline-api-key")?.value || "").trim();
+        if (!val) {
+          showToast("⚠️ 請貼上有效的 Gemini API Key");
+          return;
+        }
+        engineConfig.geminiApiKey = val;
+        saveEngineConfig();
+        renderLqView();
+        renderSnapView();
+        updateChrome();
+        showToast("✅ Gemini API Key 已儲存！現可直接影相改 LQ！");
+      });
+    }
+
+    const handleLqQImg = async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        pendingLqQImageDataUrl = await compressImageFileToDataUrl(file, 1280, 0.85);
+        const wrap = document.getElementById("lq-q-preview-wrap");
+        const img = document.getElementById("lq-q-preview-img");
+        const clr = document.getElementById("btn-lq-q-clear");
+        if (img) img.src = pendingLqQImageDataUrl;
+        if (wrap) wrap.hidden = false;
+        if (clr) clr.hidden = false;
+      } catch (err) {
+        showToast("❌ 讀取題目圖片失敗，請重試");
+      }
+      e.target.value = "";
+    };
+    const lqQCam = document.getElementById("input-lq-q-camera");
+    const lqQGal = document.getElementById("input-lq-q-gallery");
+    if (lqQCam) lqQCam.addEventListener("change", handleLqQImg);
+    if (lqQGal) lqQGal.addEventListener("change", handleLqQImg);
+
+    const lqQClear = document.getElementById("btn-lq-q-clear");
+    if (lqQClear) {
+      lqQClear.addEventListener("click", () => {
+        pendingLqQImageDataUrl = null;
+        const wrap = document.getElementById("lq-q-preview-wrap");
+        if (wrap) wrap.hidden = true;
+        lqQClear.hidden = true;
+      });
+    }
+
+    const handleLqAnsImgs = async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+      for (const file of files) {
+        try {
+          const url = await compressImageFileToDataUrl(file, 1280, 0.85);
+          pendingLqAnsImages.push(url);
+        } catch (err) {
+          showToast("❌ 部分作答圖片讀取失敗");
+        }
+      }
+      renderLqAnsPreviews();
+      e.target.value = "";
+    };
+    const lqAnsCam = document.getElementById("input-lq-ans-camera");
+    const lqAnsGal = document.getElementById("input-lq-ans-gallery");
+    if (lqAnsCam) lqAnsCam.addEventListener("change", handleLqAnsImgs);
+    if (lqAnsGal) lqAnsGal.addEventListener("change", handleLqAnsImgs);
+
+    const lqAnsClear = document.getElementById("btn-lq-ans-clear");
+    if (lqAnsClear) {
+      lqAnsClear.addEventListener("click", () => {
+        pendingLqAnsImages = [];
+        renderLqAnsPreviews();
+      });
+    }
+
+    document.querySelectorAll("#lq-marks-pills .lq-mark-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        selectedLqMaxMarks = pill.dataset.marks || "auto";
+        document.querySelectorAll("#lq-marks-pills .lq-mark-pill").forEach((p) => {
+          p.classList.toggle("active", p === pill);
+        });
+      });
+    });
+
+    const runLqBtn = document.getElementById("btn-run-lq-grade");
+    if (runLqBtn) {
+      runLqBtn.addEventListener("click", () => runLqPhotoGrading());
+    }
+
+    const lqGotoMistakesBtn = document.getElementById("btn-lq-goto-mistakes");
+    if (lqGotoMistakesBtn) {
+      lqGotoMistakesBtn.addEventListener("click", () => {
+        activeNotebookId = null;
+        switchView("notebooks");
+        setTimeout(() => {
+          const el = document.getElementById("nb-part-lq");
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 120);
+      });
+    }
 
     const closeModalBtn = document.getElementById("btn-close-modal");
     if (closeModalBtn) closeModalBtn.addEventListener("click", closeDiagnosticModal);

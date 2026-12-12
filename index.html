@@ -59,8 +59,11 @@
       <div class="brand" id="brand-home" role="button" tabindex="0">
         <div class="brand-badge">5**</div>
         <div class="brand-text">
-          <h1>HKDSE ECON 5** <span class="version-pill" id="app-version-badge">v9</span></h1>
-          <span class="brand-sub">Billy 題庫・雙引擎無限 MC・智能錯題與實戰系統</span>
+          <div class="brand-title-row">
+            <h1>HKDSE ECON 5** <span class="version-pill" id="app-version-badge" title="點擊強制檢查最新版本">V 11</span></h1>
+            <span class="author-badge">By 廖浚傑 (Keith Liu)</span>
+          </div>
+          <span class="brand-sub">Billy 題庫・雙引擎無限 MC・影相改 LQ・智能錯題與實戰系統</span>
         </div>
       </div>
 
@@ -77,6 +80,10 @@
         <button class="nav-btn" data-view="snap" id="nav-snap">
           <span class="nav-icon">📸</span>
           <span class="nav-label">影題即析</span>
+        </button>
+        <button class="nav-btn" data-view="lq" id="nav-lq">
+          <span class="nav-icon">✍️</span>
+          <span class="nav-label">影相改 LQ</span>
         </button>
         <button class="nav-btn" data-view="mnemonics" id="nav-mnemonics">
           <span class="nav-icon">🧠</span>
@@ -207,25 +214,72 @@
       <div id="set-summary-stage" class="set-summary-stage no-print" hidden></div>
     </section>
 
-    <!-- ==================== VIEW 2: MISTAKE NOTEBOOKS ==================== -->
+    <!-- ==================== VIEW 2: MISTAKE NOTEBOOKS (PART 1 MC + PART 2 LQ) ==================== -->
     <section id="view-notebooks" class="view-section">
-      <!-- Bookshelf Mode -->
+      <!-- Print-Only Credit Header -->
+      <div class="print-only-header" id="nb-print-header">
+        <div class="print-header-left">【HKDSE ECON 5** 智能錯題簿】</div>
+        <div class="print-header-right">編製：廖浚傑 (Keith Liu)</div>
+      </div>
+
+      <!-- Bookshelf + Two-Section Mode -->
       <div id="notebooks-shelf-view" class="no-print">
         <div class="section-header">
           <div>
-            <h2>📚 我的 Set 錯題簿書架（含 SRS 遺忘曲線排程）</h2>
-            <p class="section-desc">每完成 20 題（及點亮「🚩 靠撞/猶豫」的題目）自動封裝為獨立四宮格錯題簿；未懂 1 天後重溫、半懂 3 天後重溫，連續答對 2 次自動升級已掌握。</p>
+            <h2>📚 我的錯題簿（Part 1 MC ＋ Part 2 LQ 雙分區・含 SRS 遺忘曲線）</h2>
+            <p class="section-desc">MC 採「20 題一 Set 四宮格成冊」；Paper 2 LQ 批改未滿分自動收錄並納入 SRS 排程（未懂 1 天、半懂 3 天後重溫）。</p>
           </div>
           <div class="shelf-stats" id="shelf-stats"></div>
         </div>
-        <div id="notebooks-grid" class="notebooks-grid"></div>
+
+        <!-- Quick-Jump Bar & Shared Filters -->
+        <div class="nb-control-bar">
+          <div class="nb-jump-group">
+            <button type="button" class="nb-jump-btn active" id="btn-jump-nb-mc">
+              🔘 跳至第一部分：MC 多項選擇題（<span id="nb-jump-mc-count">0</span> 題）
+            </button>
+            <button type="button" class="nb-jump-btn lq-jump" id="btn-jump-nb-lq">
+              ✍️ 跳至第二部分：Paper 2 LQ 長題目（<span id="nb-jump-lq-count">0</span> 題）
+            </button>
+          </div>
+          <div class="nb-filter-group">
+            <select id="nb-filter-unit" class="nb-unit-select" aria-label="按課題單元過濾">
+              <option value="all">📘 全部 12 個單元課題</option>
+            </select>
+            <div class="filter-pills" id="nb-global-status-pills">
+              <button type="button" class="filter-pill active" data-nb-status="all">全部狀態</button>
+              <button type="button" class="filter-pill" data-nb-status="unmastered">🔴 未懂</button>
+              <button type="button" class="filter-pill" data-nb-status="partial">🟡 半懂</button>
+              <button type="button" class="filter-pill" data-nb-status="mastered">🟢 已掌握</button>
+            </div>
+            <button type="button" class="btn-primary btn-sm" id="btn-export-combined-pdf">🖨️ 匯出錯題簿 PDF（MC＋LQ）</button>
+          </div>
+        </div>
+
+        <!-- PART 1: PAPER 1 MC SECTION -->
+        <div id="nb-part-mc" class="nb-part-section">
+          <div class="nb-part-divider">
+            <span class="nb-part-tag mc-tag">第一部分</span>
+            <h3>🔘 Paper 1 MC 多項選擇題錯題區（20 題一 Set 四宮格分冊）</h3>
+          </div>
+          <div id="notebooks-grid" class="notebooks-grid"></div>
+        </div>
+
+        <!-- PART 2: PAPER 2 LQ SECTION -->
+        <div id="nb-part-lq" class="nb-part-section">
+          <div class="nb-part-divider lq-divider">
+            <span class="nb-part-tag lq-tag">第二部分</span>
+            <h3>✍️ Paper 2 LQ 長題目錯題區（AI 閱卷拆解 ＋ 5** 示範答案）</h3>
+          </div>
+          <div id="lq-mistakes-grid" class="lq-mistakes-grid"></div>
+        </div>
       </div>
 
       <!-- Single Notebook Detail Mode (2x2 Four-Quadrant Viewer + Printable) -->
       <div id="notebook-detail-view" hidden>
         <div class="detail-toolbar no-print">
           <div class="detail-toolbar-left">
-            <button class="btn-secondary" id="btn-back-shelf">← 返回書架</button>
+            <button class="btn-secondary" id="btn-back-shelf">← 返回錯題簿總覽</button>
             <div class="detail-title-group">
               <h2 id="detail-notebook-title">Set #1 錯題簿</h2>
               <span id="detail-notebook-meta" class="detail-meta"></span>
@@ -238,12 +292,15 @@
               <button class="filter-pill" data-filter="partial">半懂</button>
               <button class="filter-pill" data-filter="mastered">已掌握</button>
             </div>
-            <button class="btn-primary" id="btn-export-pdf">🖨️ 匯出 Goodnotes PDF (A4 橫向)</button>
+            <button class="btn-primary" id="btn-export-pdf">🖨️ 匯出本冊 Goodnotes PDF (A4 橫向)</button>
           </div>
         </div>
 
         <div id="four-quadrant-list" class="four-quadrant-list"></div>
       </div>
+
+      <!-- Print-Only Combined Chaptered PDF Root (Part 1 MC + Part 2 LQ) -->
+      <div id="combined-print-root" class="combined-print-root" hidden></div>
     </section>
 
     <!-- ==================== VIEW 3: PHOTO SNAP DIAGNOSIS (影題即析 - 直式三段卡) ==================== -->
@@ -322,8 +379,106 @@
       </div>
     </section>
 
+    <!-- ==================== VIEW 3B: PHOTO LQ GRADING (影相改 LQ・長題目 AI 閱卷員) ==================== -->
+    <section id="view-lq" class="view-section no-print">
+      <div class="section-header">
+        <div>
+          <h2>✍️ 影相改 LQ（Paper 2 長題目 HKDSE 5** AI 閱卷員）</h2>
+          <p class="section-desc">影低題目同手寫作答（支援潦草字跡語境還原＋可編輯修正），嚴守考評局「非關鍵錯別字免扣分、核心經濟術語嚴格核實」標準，未滿分自動收入錯題簿 Part 2！</p>
+        </div>
+        <div class="shelf-stats">
+          <button type="button" class="btn-secondary" id="btn-lq-goto-mistakes">📒 查看 LQ 錯題區</button>
+        </div>
+      </div>
+
+      <div class="lq-input-card">
+        <div class="snap-api-bar" id="lq-api-bar" hidden>
+          <span>🔑 影相改 LQ 需使用免費 Google Gemini API Key：</span>
+          <input type="password" id="lq-inline-api-key" placeholder="貼上 Gemini API Key (AIzaSy...)" />
+          <button type="button" class="btn-primary btn-sm" id="btn-lq-save-key">儲存啟用</button>
+        </div>
+
+        <div class="lq-dual-upload-grid">
+          <!-- Upload Zone A: Question Photo / Text (Required) -->
+          <div class="lq-upload-zone">
+            <div class="lq-zone-head">
+              <span class="lq-zone-badge zone-a">上傳區 A｜必填</span>
+              <h3>📄 題目照片／截圖（或貼上文字）</h3>
+            </div>
+            <div class="snap-upload-row">
+              <label class="snap-upload-btn primary-cam">
+                📷 影低題目
+                <input type="file" id="input-lq-q-camera" accept="image/*" capture="environment" hidden />
+              </label>
+              <label class="snap-upload-btn">
+                🖼️ 相簿揀題目圖
+                <input type="file" id="input-lq-q-gallery" accept="image/*" hidden />
+              </label>
+              <button type="button" class="btn-ghost btn-sm" id="btn-lq-q-clear" hidden>✕ 移除</button>
+            </div>
+            <div id="lq-q-preview-wrap" class="snap-preview-wrap" hidden>
+              <img id="lq-q-preview-img" alt="長題目預覽圖" />
+            </div>
+            <div class="snap-text-row" style="margin-bottom:0;">
+              <label for="input-lq-q-text">或直接貼上長題目文字／補充數據（有相片可留空）：</label>
+              <textarea id="input-lq-q-text" rows="3" placeholder="例如：解釋為何本港實施最低工資會導致部分低技術行業出現失業。輔以供需圖說明。（6 分）"></textarea>
+            </div>
+          </div>
+
+          <!-- Upload Zone B: Handwritten Answer Multi-Image / Text (Optional) -->
+          <div class="lq-upload-zone">
+            <div class="lq-zone-head">
+              <span class="lq-zone-badge zone-b">上傳區 B｜手寫作答</span>
+              <h3>✍️ 我的手寫作答／Goodnotes 截圖（可選多張）</h3>
+            </div>
+            <div class="snap-upload-row">
+              <label class="snap-upload-btn primary-cam">
+                📷 影低手寫作答
+                <input type="file" id="input-lq-ans-camera" accept="image/*" capture="environment" hidden />
+              </label>
+              <label class="snap-upload-btn">
+                🖼️ 揀多張作答相
+                <input type="file" id="input-lq-ans-gallery" accept="image/*" multiple hidden />
+              </label>
+              <button type="button" class="btn-ghost btn-sm" id="btn-lq-ans-clear" hidden>✕ 清空全部</button>
+            </div>
+            <div id="lq-ans-previews" class="lq-ans-previews" hidden></div>
+            <div class="snap-text-row" style="margin-bottom:0;">
+              <label for="input-lq-ans-text">或直接打字輸入你的作答內容（可留空只上傳手寫相）：</label>
+              <textarea id="input-lq-ans-text" rows="3" placeholder="若未有手寫相片，可直接輸入你嘅作答段落，AI 亦會逐分批改；留空則由 AI 直接示範滿分答法..."></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Full Marks Selector & Submit -->
+        <div class="lq-marks-bar">
+          <div class="lq-marks-left">
+            <span class="lq-marks-label">🎯 題目滿分設定：</span>
+            <div class="lq-marks-pills" id="lq-marks-pills">
+              <button type="button" class="lq-mark-pill active" data-marks="auto">由 AI 自動核定</button>
+              <button type="button" class="lq-mark-pill" data-marks="2">2 分</button>
+              <button type="button" class="lq-mark-pill" data-marks="3">3 分</button>
+              <button type="button" class="lq-mark-pill" data-marks="4">4 分</button>
+              <button type="button" class="lq-mark-pill" data-marks="5">5 分</button>
+              <button type="button" class="lq-mark-pill" data-marks="6">6 分</button>
+              <button type="button" class="lq-mark-pill" data-marks="7">7 分</button>
+              <button type="button" class="lq-mark-pill" data-marks="8">8 分</button>
+            </div>
+          </div>
+          <button type="button" class="btn-primary lq-submit-btn" id="btn-run-lq-grade">⚡ 開始 HKDSE 5** 閱卷批改</button>
+        </div>
+      </div>
+
+      <!-- Live LQ Grading Result -->
+      <div id="lq-live-result" class="lq-live-result"></div>
+    </section>
+
     <!-- ==================== VIEW 4: MNEMONICS & PERSONAL POCKET NOTES (口訣小筆記) ==================== -->
     <section id="view-mnemonics" class="view-section">
+      <div class="print-only-header">
+        <div class="print-header-left">📒 HKDSE ECON 5** 考前口袋口訣小筆記</div>
+        <div class="print-header-right">編製：廖浚傑 (Keith Liu)</div>
+      </div>
       <div class="section-header no-print">
         <div>
           <h2>🧠 DSE 經濟易記口訣寶庫 ＆ 我的口訣小筆記</h2>
@@ -424,6 +579,11 @@
       </div>
     </section>
   </main>
+
+  <!-- Global Developer Footer -->
+  <footer class="app-footer no-print">
+    <span>Developed by <strong>廖浚傑 (Keith Liu)</strong> · HKDSE Economics 5** 實戰刷題系統 · <span id="footer-version-text">V 11</span></span>
+  </footer>
 
   <!-- 5-Set Diagnostic Report Modal -->
   <div id="diagnostic-modal" class="modal-backdrop no-print" hidden role="dialog" aria-modal="true" aria-labelledby="modal-report-title">
